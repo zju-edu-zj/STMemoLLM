@@ -1,0 +1,32 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Python tooling
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+.python-version
+.venv/
+venv/
+env/
+
+# Editor / assistant metadata
+.cursor/
+.claude/
+.vscode/
+.idea/
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Project-generated experiment artifacts
+code/STD-PLM/logs/
+code/STD-PLM/analysis_outputs/
+data/traffic/**/facts_bank*.pt
+
+# Optional local logs
+*.log
