@@ -49,34 +49,26 @@ def AddModelArgs(parser):
                         default=0.3, type=float, help="strength of memory attention bias")
     parser.add_argument("--mem_query_bias_frac", default=1.0, type=float,
                         help="fraction of SAG query tokens that receive memory bias")
-    parser.add_argument("--rahm", action="store_true", help="enable Regime-aware HyperMemory over SAG latents")
-    parser.add_argument("--rahm_fast_queries", default=0, type=int, help="number of dynamic fast hyper queries")
-    parser.add_argument("--rahm_fast_beta", default=0.5, type=float, help="strength of fast prior in combined SAG bias")
-    parser.add_argument("--rahm_fast_temp", default=6.0, type=float, help="temperature used to smooth the fast regime prior")
-    parser.add_argument("--rahm_bias_only", action="store_true",
-                        help="use fast regime signal only as a small residual SAG bias, without dynamic fast query embeddings")
+    parser.add_argument("--fast_prior_beta", default=0.2, type=float,
+                        help="strength of fast prior when combined with memory prior")
+    parser.add_argument("--fast_prior_temp", default=3.0, type=float,
+                        help="temperature used to smooth the fast detail prior")
     parser.add_argument("--selective_detail", action="store_true",
-                        help="enable RaHM-guided selective detail bottleneck under a fixed latent budget")
+                        help="enable selective detail bottleneck under a fixed latent budget")
     parser.add_argument("--base_sag_tokens", default=64, type=int,
                         help="number of coarse/base latent tokens when selective detail is enabled")
     parser.add_argument("--detail_sag_tokens", default=32, type=int,
                         help="number of detail latent tokens when selective detail is enabled")
     parser.add_argument("--detail_topk", default=64, type=int,
                         help="number of nodes routed to the detail branch")
-    parser.add_argument("--detail_neighbor_mix", default=0.25, type=float,
-                        help="neighbor expansion ratio for detail region scores")
     parser.add_argument("--detail_cover_lambda", default=0.7, type=float,
                         help="penalty on nodes already covered by the base bottleneck")
     parser.add_argument("--detail_bias_alpha", default=0.8, type=float,
                         help="strength of detail-branch attention bias over selected hard nodes")
-    parser.add_argument("--detail_focus_weight", default=0.02, type=float,
-                        help="weight of the detail-focus loss")
     parser.add_argument("--detail_residual_alpha", default=1.0, type=float,
                         help="scale of the detail residual before adding back to node states")
     parser.add_argument("--detail_input_gate_alpha", default=0.0, type=float,
                         help="strength of score-based gating on selected detail input tokens; 0 keeps old behavior")
-    parser.add_argument("--detail_output_gate_alpha", default=1.0, type=float,
-                        help="strength of score-based gating on decoded detail residuals; 1 keeps old behavior")
     parser.add_argument("--detail_gate_max", default=2.0, type=float,
                         help="maximum value for score-based detail gates after top-k score rescaling")
     parser.add_argument("--detail_detach_selector", action="store_true",
@@ -153,15 +145,12 @@ def InitArgs(argv=None):
 
     parser.add_argument("--save_result" , action="store_true")
 
+    parser.add_argument("--debug" , action="store_true",
+                            help="print detailed diagnostic metrics")
+
     parser.add_argument("--few_shot" , default=1, type=float)
 
     parser.add_argument("--node_shuffle_seed" , default=None, type=int)
-
-    parser.add_argument("--trainset_dynamic_missing" , action="store_true")
-
-    parser.add_argument("--task" , default='prediction' ,choices=['prediction','imputation','all'],type=str)
-    
-    parser.add_argument("--target_strategy" , default='random' ,choices=['random','hybrid'],type=str)
 
     AddDataArgs(parser)
 

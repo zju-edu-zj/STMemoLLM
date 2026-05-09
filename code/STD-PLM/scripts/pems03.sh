@@ -1,10 +1,39 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC_DIR="$(cd "${SCRIPT_DIR}/../src" && pwd)"
+
+cd "${SRC_DIR}"
+DESC="PEMS03" #represent the version
+
+EXTRA_ARGS=(
+    --use_memory
+    --mem_num 64
+    --mem_dim 64
+    --mem_lam 0.05
+    --mem_mu 0.05
+    --mem_bias
+    --mem_bias_alpha 0.8
+    --selective_detail
+    --base_sag_tokens 112
+    --detail_sag_tokens 16
+    --detail_topk 48
+    --detail_cover_lambda 1.0
+    --detail_bias_alpha 1.0
+    --detail_residual_alpha 2.0
+    --detail_input_gate_alpha 1.0
+    --detail_gate_max 2.0
+    --detail_detach_selector
+)
+
 
 python main.py \
     --run_script '../scripts/pems03.sh' \
     --data_path '../../../data/traffic/PEMS03/PEMS03.npz' \
     --adj_filename ../../../data/traffic/PEMS03/PEMS03.csv \
     --dataset PEMS03FLOW \
-    --desc PEMS03_pre\
+    --desc "$DESC"\
     --sample_len 12 \
     --predict_len 12 \
     --train_ratio 0.6 \
@@ -27,7 +56,6 @@ python main.py \
     --dropout 0.05 \
     --trunc_k 64 \
     --weight_decay 0 \
-    --task prediction \
     --sandglassAttn \
     --sag_dim 128 \
     --sag_tokens 128 \

@@ -4,7 +4,6 @@ import torch.utils.data
 from data.dataprovider import (
     NYCTAXIProvider,
     PEMSFLOWProvider,
-    PEMSMISSINGProvider,
     UrbanContinuousProvider,
     UrbanNPZSplitProvider,
 )
@@ -15,10 +14,6 @@ data_dict = {
     'PEMS04FLOW': PEMSFLOWProvider,
     'PEMS03FLOW': PEMSFLOWProvider,
     'PEMS07FLOW': PEMSFLOWProvider,
-    'PEMS08MISSING': PEMSMISSINGProvider,
-    'PEMS04MISSING': PEMSMISSINGProvider,
-    'PEMS03MISSING': PEMSMISSINGProvider,
-    'PEMS07MISSING': PEMSMISSINGProvider,
     'NYCTAXI': NYCTAXIProvider,
     'CHITAXI': NYCTAXIProvider,
     'METRLA': UrbanContinuousProvider,
@@ -58,7 +53,6 @@ def load_data(
     val_ratio,
     data_path,
     adj_path,
-    target_strategy,
     few_shot=1,
     node_shuffle_seed=None,
     seed=None,
@@ -73,7 +67,6 @@ def load_data(
         output_dim=output_dim,
         train_ratio=train_ratio,
         val_ratio=val_ratio,
-        target_strategy=target_strategy,
         few_shot=few_shot,
     )
 

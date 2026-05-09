@@ -8,12 +8,6 @@ cd ./code/STD-PLM/src
 #prediction
 bash '../scripts/pems03.sh'
 
-#imputation
-bash '../scripts/pems08_sctc30.sh'
-
-#zero-shot
-bash '../scripts/pems03<-PEMS07.sh'
-
 #few-shot
 bash '../scripts/pems04_few.sh'
 ```
@@ -35,5 +29,4 @@ Each run will save a snapshot of the current `src/` directory and the launch scr
 --run_script path : Save the launch shell script into the log directory
 --zero_shot :   zero-shot
 --from_pretrained_model model.pth   : Specify the trained model weights
---task task : Specify the task
 ```

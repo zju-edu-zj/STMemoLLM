@@ -1,20 +1,16 @@
 import numpy as np
 import torch
-import torch.nn as nn
-import argparse
-import yaml
 import os
 import shutil
 import sys
-from utils.utils import get_time_str,check_dir,draw_loss_line,draw_mape_node,get_randmask,get_block_mask, cal_shortest_path_length
+from utils.utils import get_time_str,check_dir,draw_loss_line
 from logger import getlogger
 from model.model import STALLM
 from model.llm import Phi2,GPT2,LLAMA3,Transformer
 from data.data import load_data
-from utils.metrics import MAE_torch,RMSE_torch,MAPE_torch,MAPE_torch_node,cal_metrics
+from utils.metrics import cal_metrics
 from utils.argsinit import InitArgs
 import copy
-from torch.optim.lr_scheduler import ExponentialLR
 import nni
 import random
 import uuid
@@ -68,29 +64,18 @@ def TrainEpoch(loader, model, optim, loss_fn,  prompt_prefix,scaler, need_step :
     metric_sums = {}
     metric_counts = {}
     
-    for input, target, timestamp,cond_mask,ob_mask in loader:  
+    for input, target, timestamp in loader:
         #(B,T,N,F)
         B,T,N,F = input.shape
 
-        if args.task == 'prediction':
-            cond_mask = ob_mask[:,:T] #get_randmask(cond_mask,0,0.1)
-        if args.trainset_dynamic_missing and need_step:
-            cond_mask = get_randmask(cond_mask,0,0.1)
-
-        input = torch.where(cond_mask==0,0,input)
         input = input.permute(0,2,1,3).contiguous().view(B,N,-1)
 
-        predict,other_loss = model(input,timestamp,prompt_prefix,cond_mask)
+        predict,other_loss = model(input,timestamp,prompt_prefix)
 
         predict = predict.view(B,N,-1,args.output_dim).permute(0,2,1,3).contiguous()
         predict = scaler.inverse_transform(predict)
 
-
-        if args.task != 'prediction':
-            cond_mask = torch.concat((cond_mask,torch.zeros(B,ob_mask.shape[1]-cond_mask.shape[1],N,F).cuda()),dim=1)
-            eval_mask = (ob_mask - cond_mask).bool()[...,:args.output_dim]
-        else:
-            eval_mask = ob_mask[:,-args.predict_len:].bool()[...,:args.output_dim]
+        eval_mask = torch.ones_like(target, dtype=torch.bool)[...,:args.output_dim]
         
         loss = loss_fn(predict[eval_mask],target[eval_mask])
 
@@ -133,61 +118,35 @@ def TestEpoch(loader, model,  prompt_prefix, scaler, save=False):
         model.eval()
         targets = []
         predicts = []
-        eval_masks = []
 
-        for input, target, timestamp,cond_mask,ob_mask in loader:
+        for input, target, timestamp in loader:
             B,T,N,F = input.shape
 
-
-            input = torch.where(cond_mask==0,0,input)
             input = input.permute(0,2,1,3).contiguous().view(B,N,-1)
 
 
-            predict,_ = model(input,timestamp,prompt_prefix,cond_mask)
+            predict,_ = model(input,timestamp,prompt_prefix)
 
             predict = predict.view(B,N,-1,args.output_dim).permute(0,2,1,3).contiguous()
 
-            if args.task != 'prediction':
-                cond_mask = torch.concat((cond_mask,torch.zeros(B,ob_mask.shape[1]-cond_mask.shape[1],N,F).cuda()),dim=1)
-                eval_mask = (ob_mask - cond_mask).bool()[...,:args.output_dim]
-            else:
-                eval_mask = ob_mask[:,-args.predict_len:].bool()[...,:args.output_dim]
+            eval_mask = torch.ones_like(target, dtype=torch.bool)[...,:args.output_dim]
 
             targets.append(target.detach())
             predicts.append(predict.detach())
-            eval_masks.append(eval_mask.detach())
 
         targets = torch.concat(targets,dim = 0)
         predicts = torch.concat(predicts,dim = 0)
-        eval_masks = torch.concat(eval_masks,dim = 0)
+        eval_mask = torch.ones_like(targets, dtype=torch.bool)[...,:args.output_dim]
 
         #targets = scaler.inverse_transform(targets)
         predicts = scaler.inverse_transform(predicts)
 
-        mae_recon, mae_pred = None, None
-        rmse_recon, rmse_pred = None, None
-        mape_recon, mape_pred = None, None
-
-        if args.task in ['all','imputation']:
-            eval_mask = eval_masks[:,:args.sample_len]
-            # mae_recon = MAE_torch(pred=predicts[:,:args.sample_len][eval_mask],true=targets[:,:args.sample_len][eval_mask])
-            # rmse_recon = RMSE_torch(pred=predicts[:,:args.sample_len][eval_mask],true=targets[:,:args.sample_len][eval_mask])
-            # mape_recon = MAPE_torch(pred=predicts[:,:args.sample_len][eval_mask],true=targets[:,:args.sample_len][eval_mask])
-
-            mae_recon, rmse_recon, mape_recon, _,_ = cal_metrics(predicts=predicts[:,:args.sample_len],targets=targets[:,:args.sample_len],eval_mask=eval_mask)
-        
-        if args.task in ['all','prediction']:
-            eval_mask = eval_masks[:,-args.predict_len:]
-            # mae_pred = MAE_torch(pred=predicts[:,-args.predict_len:][eval_mask],true=targets[:,-args.predict_len:][eval_mask])
-            # rmse_pred = RMSE_torch(pred=predicts[:,-args.predict_len:][eval_mask],true=targets[:,-args.predict_len:][eval_mask])
-            # mape_pred = MAPE_torch(pred=predicts[:,-args.predict_len:][eval_mask],true=targets[:,-args.predict_len:][eval_mask])
-
-            mae_pred, rmse_pred, mape_pred, _,_ = cal_metrics(predicts=predicts[:,:args.sample_len],targets=targets[:,:args.sample_len],eval_mask=eval_mask)
+        mae_pred, rmse_pred, mape_pred, _,_ = cal_metrics(predicts=predicts,targets=targets,eval_mask=eval_mask)
 
     if save:
-        np.savez(os.path.join(LOG_DIR,'test.npz'),targets=targets.cpu().numpy(),predicts=predicts.cpu().numpy(),mask=eval_masks.cpu().numpy())
+        np.savez(os.path.join(LOG_DIR,'test.npz'),targets=targets.cpu().numpy(),predicts=predicts.cpu().numpy())
 
-    return mae_recon, rmse_recon, mape_recon, mae_pred, rmse_pred, mape_pred
+    return mae_pred, rmse_pred, mape_pred
 
 
 
@@ -209,7 +168,6 @@ def Train(args,mylogger,model,prompt_prefix,scaler):
         {'params': (p for name, p in model.named_parameters() if ('bias' not in name) and p.requires_grad), 'weight_decay': args.weight_decay},
         {'params': (p for name, p in model.named_parameters() if ('bias' in name) and p.requires_grad)}
     ],lr=lr)
-    #scheduler = ExponentialLR(optimizer=optim, gamma=args.lr_decay)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optim, mode='min', factor=0.1, patience=10,min_lr=1e-6)
 
     loss_fn = torch.nn.L1Loss()
@@ -228,7 +186,7 @@ def Train(args,mylogger,model,prompt_prefix,scaler):
         train_loss_line['y'].append(train_loss)
 
         mylogger.info(f"epoch {epoch} train_loss:{train_loss}")
-        if train_metrics:
+        if args.debug and train_metrics:
             mylogger.info(f"[TrainMetrics] epoch {epoch} {format_metric_dict(train_metrics)}")
 
         if epoch % val_epoch == 0:
@@ -247,21 +205,14 @@ def Train(args,mylogger,model,prompt_prefix,scaler):
             if args.nni:
                 nni.report_intermediate_result(val_loss)
             mylogger.info(f"[Validation] epoch {epoch} val_loss:{val_loss}")
-            if val_metrics:
+            if args.debug and val_metrics:
                 mylogger.info(f"[ValidationMetrics] epoch {epoch} {format_metric_dict(val_metrics)}")
             scheduler.step(val_loss)
 
         if epoch % test_epoch == 0:
 
-            mae_recon, rmse_recon, mape_recon, mae_pred, rmse_pred, mape_pred = TestEpoch(test_loader,model,prompt_prefix,scaler=scaler)
-
-            if args.task in ['all','imputation']:
-            
-                mylogger.info(f"[Test][imputation] epoch {epoch} mae:{mae_recon} rmse:{rmse_recon} mape:{mape_recon}")
-            
-            if args.task in ['all','prediction']:
-            
-                mylogger.info(f"[Test][prediction] epoch {epoch} mae:{mae_pred} rmse:{rmse_pred} mape:{mape_pred}")
+            mae_pred, rmse_pred, mape_pred = TestEpoch(test_loader,model,prompt_prefix,scaler=scaler)
+            mylogger.info(f"[Test][prediction] epoch {epoch} mae:{mae_pred} rmse:{rmse_pred} mape:{mape_pred}")
         
         #scheduler.step()
         mylogger.info(f"[Scheduler] epoch {epoch} lr:{optim.param_groups[0]['lr']}")
@@ -277,15 +228,8 @@ def Train(args,mylogger,model,prompt_prefix,scaler):
     
     model.load_state_dict(best_model,strict=False)
 
-    mae_recon, rmse_recon, mape_recon, mae_pred, rmse_pred, mape_pred = TestEpoch(test_loader,model,prompt_prefix,scaler,save=args.save_result)
-
-    if args.task in ['all','imputation']:
-    
-        mylogger.info(f"[Test][imputation] best model mae:{mae_recon} rmse:{rmse_recon} mape:{mape_recon}")
-    
-    if args.task in ['all','prediction']:
-    
-        mylogger.info(f"[Test][prediction] best model mae:{mae_pred} rmse:{rmse_pred} mape:{mape_pred}")   
+    mae_pred, rmse_pred, mape_pred = TestEpoch(test_loader,model,prompt_prefix,scaler,save=args.save_result)
+    mylogger.info(f"[Test][prediction] best model mae:{mae_pred} rmse:{rmse_pred} mape:{mape_pred}")   
 
     draw_loss_line(train_loss_line,val_loss_line,os.path.join(LOG_DIR,'loss.png'))
 
@@ -332,11 +276,6 @@ if __name__ == '__main__':
 
     output_len = args.predict_len
     window_size = args.sample_len + args.predict_len
-    if args.task == 'all':
-        output_len += args.sample_len
-    elif args.task == 'imputation':
-        output_len = args.sample_len
-        window_size -= args.predict_len
 
     if args.nni:
         nni_params = apply_nni_params(args)
@@ -349,10 +288,7 @@ if __name__ == '__main__':
                                            input_dim = args.input_dim, output_dim = args.output_dim,\
                                            train_ratio = args.train_ratio, val_ratio = args.val_ratio, \
                                             data_path = args.data_path , adj_path = args.adj_filename, \
-                                            target_strategy = args.target_strategy, \
                                            few_shot = args.few_shot, node_shuffle_seed = args.node_shuffle_seed, seed = args.seed)
-    #distance_mx = cal_shortest_path_length(adj_mx, distance_mx)
-
     prompt_prefix = None
     if not args.prompt_prefix is None:
         prompt_prefix = args.prompt_prefix
@@ -392,14 +328,13 @@ if __name__ == '__main__':
                     mem_gate=not args.mem_no_gate, mem_lam=args.mem_lam, mem_mu=args.mem_mu, mem_margin=args.mem_margin, \
                     mem_detach_posneg=not args.mem_no_detach_posneg, mem_score_bias=args.mem_score_bias, \
                     mem_score_bias_alpha=args.mem_score_bias_alpha, mem_query_bias_frac=args.mem_query_bias_frac, \
-                    rahm=args.rahm, rahm_fast_queries=args.rahm_fast_queries, rahm_fast_beta=args.rahm_fast_beta, \
-                    rahm_fast_temp=args.rahm_fast_temp, rahm_bias_only=args.rahm_bias_only, \
+                    fast_prior_beta=args.fast_prior_beta, fast_prior_temp=args.fast_prior_temp, \
                     selective_detail=args.selective_detail, base_sag_tokens=args.base_sag_tokens, \
                     detail_sag_tokens=args.detail_sag_tokens, detail_topk=args.detail_topk, \
-                    detail_neighbor_mix=args.detail_neighbor_mix, detail_cover_lambda=args.detail_cover_lambda, \
-                    detail_bias_alpha=args.detail_bias_alpha, detail_focus_weight=args.detail_focus_weight, \
+                    detail_cover_lambda=args.detail_cover_lambda, \
+                    detail_bias_alpha=args.detail_bias_alpha, \
                     detail_residual_alpha=args.detail_residual_alpha, detail_input_gate_alpha=args.detail_input_gate_alpha, \
-                    detail_output_gate_alpha=args.detail_output_gate_alpha, detail_gate_max=args.detail_gate_max, \
+                    detail_gate_max=args.detail_gate_max, \
                     detail_detach_selector=args.detail_detach_selector, \
                     detail_adaptive_queries=args.detail_adaptive_queries, detail_query_alpha=args.detail_query_alpha).cuda()
     

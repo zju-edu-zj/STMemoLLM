@@ -7,8 +7,8 @@ import pandas as pd
 import torch
 import torch.utils.data
 
-from data.scaler import MinMaxScaler, StandardScaler
-from utils.utils import get_adjacency_matrix, get_block_mask, get_randmask
+from data.scaler import StandardScaler
+from utils.utils import get_adjacency_matrix
 
 
 def generate_sample_by_sliding_window(data, sample_len, step=1):
@@ -33,15 +33,11 @@ class BasicDataset(torch.utils.data.Dataset):
     history: torch.Tensor
     target: torch.Tensor
     timestamp: torch.Tensor
-    cond_mask: torch.Tensor
-    ob_mask: torch.Tensor
 
-    def __init__(self, history, target, timestamp, cond_mask, ob_mask, training=False) -> None:
+    def __init__(self, history, target, timestamp, training=False) -> None:
         self.history = history
         self.target = target
         self.timestamp = timestamp
-        self.cond_mask = cond_mask
-        self.ob_mask = ob_mask
         self.training = training
 
     def __len__(self):
@@ -52,8 +48,6 @@ class BasicDataset(torch.utils.data.Dataset):
             self.history[index],
             self.target[index],
             self.timestamp[index],
-            self.cond_mask[index],
-            self.ob_mask[index],
         )
 
 
@@ -62,8 +56,6 @@ class DataProvider:
     features: int
     data: torch.Tensor
     timestamp: torch.Tensor
-    mask: torch.Tensor
-    mask_eval: torch.Tensor
 
     def __init__(self, data_path, adj_path, dataset, node_shuffle_seed=None) -> None:
         self.dataset = dataset
@@ -75,8 +67,6 @@ class DataProvider:
             self.adj_mx,
             self.distance_mx,
             self.timestamp,
-            self.mask,
-            self.mask_eval,
         ) = self.read_data(data_path, adj_path)
 
         if node_shuffle_seed is not None:
@@ -85,8 +75,6 @@ class DataProvider:
             rdm.shuffle(idx)
             idx_t = torch.from_numpy(idx)
             self.data = self.data[:, idx_t, :]
-            self.mask = self.mask[:, idx_t, :]
-            self.mask_eval = self.mask_eval[:, idx_t, :]
             self.adj_mx = self.adj_mx[idx][:, idx]
             self.distance_mx = self.distance_mx[idx][:, idx]
 
@@ -99,13 +87,10 @@ class DataProvider:
         output_dim,
         train_ratio,
         val_ratio,
-        target_strategy,
         few_shot=1,
     ):
         self.data = self.data.float().cuda()
         self.timestamp = self.timestamp.cuda()
-        self.mask = self.mask.float().cuda()
-        self.mask_eval = self.mask_eval.float().cuda()
 
         all_len = self.data.shape[0]
         train_len = int(all_len * train_ratio)
@@ -115,52 +100,42 @@ class DataProvider:
         val_range = [train_len, train_len + val_len]
         test_range = [train_len + val_len, all_len]
 
-        scaler_mask = self.mask[train_range[0]:train_range[1]] != 0
         scaler_data = self.data[train_range[0]:train_range[1]]
-        self.scaler = build_standard_scaler(scaler_data, scaler_mask)
+        self.scaler = build_standard_scaler(scaler_data)
 
         train_dataset = make_sliding_dataset(
             data=self.data[train_range[0]:train_range[1]],
             timestamp=self.timestamp[train_range[0]:train_range[1]],
-            mask=self.mask[train_range[0]:train_range[1]],
-            mask_eval=self.mask_eval[train_range[0]:train_range[1]],
             sample_len=sample_len,
             output_len=output_len,
             window_size=window_size,
             input_dim=input_dim,
             output_dim=output_dim,
             scaler=self.scaler,
-            target_strategy=target_strategy,
             training=True,
         )
 
         val_dataset = make_sliding_dataset(
             data=self.data[val_range[0]:val_range[1]],
             timestamp=self.timestamp[val_range[0]:val_range[1]],
-            mask=self.mask[val_range[0]:val_range[1]],
-            mask_eval=self.mask_eval[val_range[0]:val_range[1]],
             sample_len=sample_len,
             output_len=output_len,
             window_size=window_size,
             input_dim=input_dim,
             output_dim=output_dim,
             scaler=self.scaler,
-            target_strategy=target_strategy,
             training=False,
         )
 
         test_dataset = make_sliding_dataset(
             data=self.data[test_range[0]:test_range[1]],
             timestamp=self.timestamp[test_range[0]:test_range[1]],
-            mask=self.mask[test_range[0]:test_range[1]],
-            mask_eval=self.mask_eval[test_range[0]:test_range[1]],
             sample_len=sample_len,
             output_len=output_len,
             window_size=window_size,
             input_dim=input_dim,
             output_dim=output_dim,
             scaler=self.scaler,
-            target_strategy=target_strategy,
             training=False,
         )
 
@@ -221,20 +196,16 @@ def ensure_self_loops(adj_mx: np.ndarray) -> np.ndarray:
 
 
 
-def build_standard_scaler(data: torch.Tensor, mask: torch.Tensor) -> StandardScaler:
+def build_standard_scaler(data: torch.Tensor) -> StandardScaler:
     dim = data.shape[-1]
     mean = []
     std = []
     for i in range(dim):
-        valid = data[..., i:i + 1][mask[..., i:i + 1]]
-        if valid.numel() == 0:
-            mean_i = torch.tensor(0.0, device=data.device)
+        valid = data[..., i:i + 1]
+        mean_i = valid.mean()
+        std_i = valid.std()
+        if torch.isnan(std_i) or float(std_i.item()) < 1e-6:
             std_i = torch.tensor(1.0, device=data.device)
-        else:
-            mean_i = valid.mean()
-            std_i = valid.std()
-            if torch.isnan(std_i) or float(std_i.item()) < 1e-6:
-                std_i = torch.tensor(1.0, device=data.device)
         mean.append(mean_i)
         std.append(std_i)
     return StandardScaler(mean, std)
@@ -244,15 +215,12 @@ def build_standard_scaler(data: torch.Tensor, mask: torch.Tensor) -> StandardSca
 def make_sliding_dataset(
     data: torch.Tensor,
     timestamp: torch.Tensor,
-    mask: torch.Tensor,
-    mask_eval: torch.Tensor,
     sample_len: int,
     output_len: int,
     window_size: int,
     input_dim: int,
     output_dim: int,
     scaler: StandardScaler,
-    target_strategy: str,
     training: bool,
 ) -> BasicDataset:
     sample = generate_sample_by_sliding_window(data, sample_len=window_size)
@@ -261,26 +229,7 @@ def make_sliding_dataset(
     x = scaler.transform(x)
     te = generate_sample_by_sliding_window(timestamp, sample_len=window_size)
 
-    if training:
-        ob_mask = generate_sample_by_sliding_window(mask, sample_len=window_size)[..., :input_dim]
-        hist_mask = ob_mask[:, :sample_len]
-        if target_strategy == 'random':
-            cond_mask = get_randmask(hist_mask, 0, 1).cuda()[..., :input_dim]
-        else:
-            train_len = hist_mask.shape[0]
-            cond_mask = torch.concat(
-                [
-                    get_block_mask(hist_mask[i].cpu(), target_strategy='hybrid', min_seq=3, max_seq=12)
-                    .cuda()
-                    .unsqueeze(0)
-                    for i in range(train_len)
-                ]
-            )[..., :input_dim]
-    else:
-        ob_mask = generate_sample_by_sliding_window(mask_eval, sample_len=window_size)[..., :input_dim]
-        cond_mask = generate_sample_by_sliding_window(mask, sample_len=window_size)[:, :sample_len][..., :input_dim]
-
-    return BasicDataset(history=x, target=y, timestamp=te, cond_mask=cond_mask, ob_mask=ob_mask, training=training)
+    return BasicDataset(history=x, target=y, timestamp=te, training=training)
 
 
 
@@ -343,31 +292,7 @@ class PEMSFLOWProvider(DataProvider):
         adj_mx, distance_mx, _ = load_graph_matrix(adj_path, node_num, id_filename)
         timestamp = timestampfun[self.dataset[:6]](T)
 
-        mask = torch.ones_like(data)
-        return data, node_num, features, adj_mx, distance_mx, timestamp, mask, mask.clone()
-
-
-class PEMSMISSINGProvider(DataProvider):
-    def read_data(self, data_path, adj_path=None) -> None:
-        dir_name = os.path.dirname(data_path)
-        file_name = os.path.basename(data_path)
-
-        true_datapath = os.path.join(dir_name, file_name.replace('miss', 'true'))
-        miss_datapath = os.path.join(dir_name, file_name.replace('true', 'miss'))
-
-        miss_data = np.load(miss_datapath)
-        mask_np = select_first_feature_np(miss_data['mask']).astype(np.int64)
-        data_np = select_first_feature_np(np.load(true_datapath)['data']).astype(np.float32)
-        data_np[np.isnan(data_np)] = 0
-
-        mask = torch.from_numpy(mask_np)
-        data = torch.from_numpy(data_np)
-
-        T, node_num, features = data.shape
-        adj_mx, distance_mx, _ = load_graph_matrix(adj_path, node_num)
-        timestamp = timestampfun[self.dataset[:6]](T)
-
-        return data, node_num, features, adj_mx, distance_mx, timestamp, mask, torch.ones_like(data)
+        return data, node_num, features, adj_mx, distance_mx, timestamp
 
 
 class NYCTAXIProvider(DataProvider):
@@ -379,9 +304,8 @@ class NYCTAXIProvider(DataProvider):
         T, node_num, features = data.shape
         adj_mx, distance_mx, _ = load_graph_matrix(adj_path, node_num)
         timestamp = timestampfun[self.dataset](T)
-        mask = torch.ones_like(data)
 
-        return data, node_num, features, adj_mx, distance_mx, timestamp, mask, mask.clone()
+        return data, node_num, features, adj_mx, distance_mx, timestamp
 
 
 class UrbanContinuousProvider(DataProvider):
@@ -397,10 +321,8 @@ class UrbanContinuousProvider(DataProvider):
             df = df.loc[:, [col_lookup[node_id] for node_id in node_ids]]
 
         values = df.to_numpy(dtype=np.float32)
-        mask_np = (~np.isnan(values)).astype(np.int64)
         values = np.nan_to_num(values, nan=0.0)
         data = torch.from_numpy(values[..., None])
-        mask = torch.from_numpy(mask_np[..., None])
         timestamp = timestamps_from_index(df.index)
 
         T, node_num, features = data.shape
@@ -409,7 +331,7 @@ class UrbanContinuousProvider(DataProvider):
                 f"adjacency/data node mismatch for {self.dataset}: graph {graph_adj.shape[0]} vs data {node_num}"
             )
 
-        return data, node_num, features, graph_adj, graph_distance, timestamp, mask, mask.clone()
+        return data, node_num, features, graph_adj, graph_distance, timestamp
 
 
 class UrbanNPZSplitProvider(DataProvider):
@@ -463,7 +385,6 @@ class UrbanNPZSplitProvider(DataProvider):
         output_dim,
         train_ratio,
         val_ratio,
-        target_strategy,
         few_shot=1,
     ):
         del train_ratio, val_ratio
@@ -477,7 +398,7 @@ class UrbanNPZSplitProvider(DataProvider):
         test_x = self.test_x.float().cuda()[..., :input_dim]
         test_y = self.test_y.float().cuda()[..., :output_dim]
 
-        self.scaler = build_standard_scaler(train_x, torch.ones_like(train_x, dtype=torch.bool))
+        self.scaler = build_standard_scaler(train_x)
 
         train_x = self.scaler.transform(train_x)
         val_x = self.scaler.transform(val_x)
@@ -494,28 +415,7 @@ class UrbanNPZSplitProvider(DataProvider):
             offset_steps=self.train_x.shape[0] + self.val_x.shape[0],
         ).cuda()
 
-        train_hist_mask = torch.ones_like(train_x)
-        train_future_mask = torch.ones_like(train_y)
-        train_ob_mask = torch.concat((train_hist_mask, train_future_mask), dim=1)
-        if target_strategy == 'random':
-            train_cond_mask = get_randmask(train_hist_mask, 0, 1).cuda()[..., :input_dim]
-        else:
-            train_len = train_hist_mask.shape[0]
-            train_cond_mask = torch.concat(
-                [
-                    get_block_mask(train_hist_mask[i].cpu(), target_strategy='hybrid', min_seq=3, max_seq=12)
-                    .cuda()
-                    .unsqueeze(0)
-                    for i in range(train_len)
-                ]
-            )[..., :input_dim]
-
-        val_cond_mask = torch.ones_like(val_x)
-        val_ob_mask = torch.concat((torch.ones_like(val_x), torch.ones_like(val_y)), dim=1)
-        test_cond_mask = torch.ones_like(test_x)
-        test_ob_mask = torch.concat((torch.ones_like(test_x), torch.ones_like(test_y)), dim=1)
-
-        train_dataset = BasicDataset(train_x, train_y, train_te, train_cond_mask, train_ob_mask, training=True)
-        val_dataset = BasicDataset(val_x, val_y, val_te, val_cond_mask, val_ob_mask)
-        test_dataset = BasicDataset(test_x, test_y, test_te, test_cond_mask, test_ob_mask)
+        train_dataset = BasicDataset(train_x, train_y, train_te, training=True)
+        val_dataset = BasicDataset(val_x, val_y, val_te)
+        test_dataset = BasicDataset(test_x, test_y, test_te)
         return train_dataset, val_dataset, test_dataset

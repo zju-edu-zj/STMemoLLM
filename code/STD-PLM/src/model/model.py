@@ -98,7 +98,7 @@ class Time2Token(nn.Module):
         
         self.sample_len = sample_len
 
-        in_features =  sample_len*features*2 + tim_dim
+        in_features =  sample_len*features + tim_dim
         hidden_size = (in_features + emb_dim)*2//3
         self.fc_state = nn.Sequential(
             nn.Linear(in_features, hidden_size),
@@ -106,7 +106,7 @@ class Time2Token(nn.Module):
             nn.Linear(hidden_size, emb_dim),
         )
 
-        input_dim = tim_dim + (sample_len-1)*features*2
+        input_dim = tim_dim + (sample_len-1)*features
         hidden_size = (input_dim+emb_dim)*2//3
         self.fc_grad = nn.Sequential(
             nn.Linear(input_dim, hidden_size),
@@ -116,13 +116,12 @@ class Time2Token(nn.Module):
 
         self.ln = nn.LayerNorm(emb_dim)
 
-    def forward(self,x,te,mask):
+    def forward(self,x,te):
         # te(B,T,tim_dim)
 
         B,N,TF = x.shape
 
         x = x.view(B,N,self.sample_len,-1) #B,N,T,F
-        x = torch.concat((x,mask.view(B,N,self.sample_len,-1)),dim=-1)
         x = x.mean(dim=1) #B,T,F
 
         state = x.view(B,1,-1)
@@ -144,7 +143,7 @@ class Node2Token(nn.Module):
     def __init__(self,sample_len, features, node_emb_dim, emb_dim, tim_dim, dropout, use_node_embedding):
         super().__init__()
 
-        in_features = sample_len*features*2
+        in_features = sample_len*features
         
         self.use_node_embedding = use_node_embedding
 
@@ -163,16 +162,11 @@ class Node2Token(nn.Module):
             nn.Linear(hidden_size,emb_dim),
         )
 
-        self.mask_token = nn.Linear(in_features=sample_len*features,out_features=emb_dim)
-
         self.ln = nn.LayerNorm(emb_dim)
 
-    def forward(self,x,te,ne,mask):
-        #te(B,T,tim_dim)  ne(N,node_emb_dim) mask(B,T,N,F)
+    def forward(self,x,te,ne):
+        #te(B,T,tim_dim)  ne(N,node_emb_dim)
         B,N,TF = x.shape
-
-        mask = mask.permute(0,2,1,3).contiguous().view(B,N,-1) #(B,N,TF)
-        x = torch.concat((x,mask),dim=-1)
 
         state = te[:,-1:,:].repeat(1,N,1)
         if self.use_node_embedding:
@@ -181,7 +175,6 @@ class Node2Token(nn.Module):
         state = self.state_fc(state)
 
         x = self.fc1(x) #B,N,D
-        x += self.mask_token(mask) #test
 
         out = state + x
 
@@ -208,13 +201,12 @@ class STALLM(nn.Module):
                  mem_margin: float = 1.0, mem_detach_posneg: bool = True, \
                  mem_score_bias: bool = False, mem_score_bias_alpha: float = 0.3, \
                  mem_query_bias_frac: float = 1.0, \
-                 rahm: bool = False, rahm_fast_queries: int = 0, rahm_fast_beta: float = 0.5, \
-                 rahm_fast_temp: float = 6.0, rahm_bias_only: bool = False, \
+                 fast_prior_beta: float = 0.2, fast_prior_temp: float = 3.0, \
                  selective_detail: bool = False, base_sag_tokens: int = 64, detail_sag_tokens: int = 32, \
-                 detail_topk: int = 64, detail_neighbor_mix: float = 0.25, detail_cover_lambda: float = 0.7, \
-                 detail_bias_alpha: float = 0.8, detail_focus_weight: float = 0.02, \
+                 detail_topk: int = 64, detail_cover_lambda: float = 0.7, \
+                 detail_bias_alpha: float = 0.8, \
                  detail_residual_alpha: float = 1.0, detail_input_gate_alpha: float = 0.0, \
-                 detail_output_gate_alpha: float = 1.0, detail_gate_max: float = 2.0, \
+                 detail_gate_max: float = 2.0, \
                  detail_detach_selector: bool = False, \
                  detail_adaptive_queries: bool = False, detail_query_alpha: float = 1.0):
         super().__init__()
@@ -245,22 +237,16 @@ class STALLM(nn.Module):
         self.mem_score_bias_alpha = float(mem_score_bias_alpha)
         self.mem_query_bias_frac = float(mem_query_bias_frac)
 
-        self.rahm = bool(rahm)
-        self.rahm_fast_queries = int(max(0, min(sag_tokens, rahm_fast_queries)))
-        self.rahm_fast_beta = float(rahm_fast_beta)
-        self.rahm_fast_temp = float(max(1e-6, rahm_fast_temp))
-        self.rahm_bias_only = bool(rahm_bias_only)
+        self.fast_prior_beta = float(fast_prior_beta)
+        self.fast_prior_temp = float(max(1e-6, fast_prior_temp))
         self.selective_detail = bool(selective_detail)
         self.base_sag_tokens = int(max(1, base_sag_tokens))
         self.detail_sag_tokens = int(max(1, detail_sag_tokens))
         self.detail_topk = int(max(1, detail_topk))
-        self.detail_neighbor_mix = float(min(max(detail_neighbor_mix, 0.0), 1.0))
         self.detail_cover_lambda = float(max(0.0, detail_cover_lambda))
         self.detail_bias_alpha = float(detail_bias_alpha)
-        self.detail_focus_weight = float(max(0.0, detail_focus_weight))
         self.detail_residual_alpha = float(detail_residual_alpha)
         self.detail_input_gate_alpha = float(max(0.0, detail_input_gate_alpha))
-        self.detail_output_gate_alpha = float(max(0.0, detail_output_gate_alpha))
         self.detail_gate_max = float(max(1e-6, detail_gate_max))
         self.detail_detach_selector = bool(detail_detach_selector)
         self.detail_adaptive_queries = bool(detail_adaptive_queries)
@@ -288,8 +274,6 @@ class STALLM(nn.Module):
                         f"selective_detail expects base_sag_tokens + detail_sag_tokens == sag_tokens, "
                         f"got {self.base_sag_tokens} + {self.detail_sag_tokens} != {self.sag_tokens}"
                     )
-                if (self.rahm_fast_queries > 0) and (not self.rahm_bias_only):
-                    raise ValueError("selective_detail currently supports stable/bias-only RaHM only.")
                 self.baseSandglassAttn = SAG(
                     sag_dim=sag_dim,
                     sag_tokens=self.base_sag_tokens,
@@ -315,13 +299,6 @@ class STALLM(nn.Module):
                     )
             else:
                 self.sandglassAttn = SAG(sag_dim=sag_dim, sag_tokens=sag_tokens, emb_dim=self.emb_dim, sample_len=sample_len, features=input_dim ,dropout=dropout)
-            if (not self.selective_detail) and self.rahm and self.rahm_fast_queries > 0 and not self.rahm_bias_only:
-                fast_hidden = max(self.emb_dim // 2, self.sag_dim)
-                self.rahm_fast_query_proj = nn.Sequential(
-                    nn.Linear(self.emb_dim * 2, fast_hidden),
-                    nn.ReLU(),
-                    nn.Linear(fast_hidden, self.rahm_fast_queries * self.sag_dim),
-                )
 
 
         self.spatialTokenizer =  Node2Token(sample_len=sample_len,features=input_dim,node_emb_dim=node_emb_dim,\
@@ -392,15 +369,14 @@ class STALLM(nn.Module):
         st_embedding: torch.Tensor,
         slow_prior: Optional[torch.Tensor],
         fast_prior: Optional[torch.Tensor],
-        fast_residual: Optional[torch.Tensor],
         log_metrics: bool = True,
     ):
         attn_bias = None
         prior_for_metric = None
 
         if self.mem_score_bias and (slow_prior is not None):
-            if fast_prior is not None and not self.rahm_bias_only:
-                log_prior = torch.log(slow_prior + 1e-8) + self.rahm_fast_beta * torch.log(fast_prior + 1e-8)
+            if fast_prior is not None:
+                log_prior = torch.log(slow_prior + 1e-8) + self.fast_prior_beta * torch.log(fast_prior + 1e-8)
                 prior_for_metric = torch.softmax(log_prior, dim=-1)
             else:
                 prior_for_metric = slow_prior
@@ -409,25 +385,8 @@ class STALLM(nn.Module):
             bias_queries = int(round(num_queries * self.mem_query_bias_frac))
             bias_queries = max(0, min(num_queries, bias_queries))
             if bias_queries > 0:
-                if self.rahm_bias_only and fast_residual is not None and self.rahm_fast_queries > 0:
-                    fast_q = min(self.rahm_fast_queries, bias_queries)
-                    slow_q = max(0, bias_queries - fast_q)
-                    slow_log_prior = torch.log(slow_prior + 1e-8)
-                    if fast_q > 0:
-                        fast_log_prior = slow_log_prior + self.rahm_fast_beta * fast_residual
-                        attn_bias[:, :fast_q, :] = self.mem_score_bias_alpha * fast_log_prior[:, None, :]
-                    if slow_q > 0:
-                        attn_bias[:, -slow_q:, :] = self.mem_score_bias_alpha * slow_log_prior[:, None, :]
-                elif fast_prior is not None and self.rahm_fast_queries > 0:
-                    fast_q = min(self.rahm_fast_queries, bias_queries)
-                    slow_q = max(0, bias_queries - fast_q)
-                    if fast_q > 0:
-                        attn_bias[:, :fast_q, :] = self.mem_score_bias_alpha * torch.log(fast_prior + 1e-8)[:, None, :]
-                    if slow_q > 0:
-                        attn_bias[:, num_queries - slow_q :, :] = self.mem_score_bias_alpha * torch.log(slow_prior + 1e-8)[:, None, :]
-                else:
-                    node_log_prior = torch.log(prior_for_metric + 1e-8)
-                    attn_bias[:, -bias_queries:, :] = self.mem_score_bias_alpha * node_log_prior[:, None, :]
+                node_log_prior = torch.log(prior_for_metric + 1e-8)
+                attn_bias[:, -bias_queries:, :] = self.mem_score_bias_alpha * node_log_prior[:, None, :]
 
             if log_metrics:
                 metric_loss = []
@@ -439,7 +398,26 @@ class STALLM(nn.Module):
         return attn_bias, prior_for_metric, []
 
 
-    def forward(self,x:torch.FloatTensor,timestamp:torch.Tensor,prompt_prefix:Optional[torch.LongTensor],mask:torch.LongTensor, return_analysis: bool = False):
+    def _compute_fast_prior(
+        self,
+        spatial_token: torch.Tensor,
+        memory_node_conf: Optional[torch.Tensor],
+        other_loss: list,
+    ) -> torch.Tensor:
+        global_mean = spatial_token.mean(dim=1, keepdim=True)
+        centered = spatial_token - global_mean
+        fast_logits = torch.linalg.norm(centered, dim=-1)
+        fast_logits = (fast_logits - fast_logits.mean(dim=-1, keepdim=True)) / (fast_logits.std(dim=-1, keepdim=True) + 1e-8)
+        if memory_node_conf is not None:
+            conf = (memory_node_conf - memory_node_conf.mean(dim=-1, keepdim=True)) / (memory_node_conf.std(dim=-1, keepdim=True) + 1e-8)
+            fast_logits = fast_logits + 0.5 * conf
+        fast_prior = torch.softmax(fast_logits / self.fast_prior_temp, dim=-1)
+        other_loss.append(("metric/fast_prior_entropy", -(fast_prior * torch.log(fast_prior + 1e-8)).sum(dim=-1).mean()))
+        other_loss.append(("metric/fast_prior_top5_mass", torch.topk(fast_prior, k=min(5, fast_prior.shape[-1]), dim=-1).values.sum(dim=-1).mean()))
+        return fast_prior
+
+
+    def forward(self,x:torch.FloatTensor,timestamp:torch.Tensor,prompt_prefix:Optional[torch.LongTensor], return_analysis: bool = False):
         other_loss = []
         analysis = {} if return_analysis else None
         self.last_analysis = None
@@ -457,10 +435,9 @@ class STALLM(nn.Module):
             ne = None
 
         # spatial token
-        spatial_token = self.spatialTokenizer(x,te,ne,mask)
+        spatial_token = self.spatialTokenizer(x,te,ne)
         slow_prior = None
         fast_prior = None
-        fast_residual = None
         memory_node_conf = None
 
         if self.use_memory:
@@ -491,27 +468,8 @@ class STALLM(nn.Module):
 
             slow_prior = self.memory.node_prior().to(spatial_token.device)[None, :].repeat(B, 1)
 
-        if self.rahm:
-            regime_source = spatial_token.detach() if self.rahm_bias_only else spatial_token
-            global_mean = regime_source.mean(dim=1, keepdim=True)
-            centered = regime_source - global_mean
-            fast_logits = torch.linalg.norm(centered, dim=-1)
-            fast_logits = (fast_logits - fast_logits.mean(dim=-1, keepdim=True)) / (fast_logits.std(dim=-1, keepdim=True) + 1e-8)
-            if memory_node_conf is not None:
-                conf = (memory_node_conf - memory_node_conf.mean(dim=-1, keepdim=True)) / (memory_node_conf.std(dim=-1, keepdim=True) + 1e-8)
-                fast_logits = fast_logits + 0.5 * conf
-            fast_prior = torch.softmax(fast_logits / self.rahm_fast_temp, dim=-1)
-            fast_residual = torch.tanh(fast_logits / self.rahm_fast_temp)
-            other_loss.append(("metric/rahm_fast_prior_entropy", -(fast_prior * torch.log(fast_prior + 1e-8)).sum(dim=-1).mean()))
-            other_loss.append(("metric/rahm_fast_prior_top5_mass", torch.topk(fast_prior, k=min(5, fast_prior.shape[-1]), dim=-1).values.sum(dim=-1).mean()))
-            other_loss.append(("metric/rahm_fast_residual_abs", fast_residual.abs().mean()))
-            if self.rahm_fast_queries > 0 and not self.rahm_bias_only:
-                regime_summary = torch.cat([global_mean.squeeze(1), spatial_token.max(dim=1).values], dim=-1)
-                fast_queries = self.rahm_fast_query_proj(regime_summary).view(B, self.rahm_fast_queries, self.sag_dim)
-            else:
-                fast_queries = None
-        else:
-            fast_queries = None
+        if self.selective_detail:
+            fast_prior = self._compute_fast_prior(spatial_token, memory_node_conf, other_loss)
 
         if self.topological_sort_node:
             spatial_token = spatial_token[:,self.node_order,:]
@@ -540,7 +498,6 @@ class STALLM(nn.Module):
                     st_embedding=st_embedding,
                     slow_prior=slow_prior,
                     fast_prior=fast_prior,
-                    fast_residual=fast_residual,
                     log_metrics=True,
                 )
                 other_loss.extend(base_metrics)
@@ -574,13 +531,6 @@ class STALLM(nn.Module):
                 detail_demand = torch.relu(priority - self.detail_cover_lambda * base_cover)
                 demand_mass = detail_demand.sum(dim=-1, keepdim=True)
                 detail_score = torch.where(demand_mass > 1e-8, detail_demand / demand_mass.clamp_min(1e-8), priority)
-
-                if self.detail_neighbor_mix > 0:
-                    neigh_score = torch.matmul(detail_score, self.adj_mx)
-                    neigh_score = self._normalize_node_scores(neigh_score)
-                    detail_score = self._normalize_node_scores(
-                        (1.0 - self.detail_neighbor_mix) * detail_score + self.detail_neighbor_mix * neigh_score
-                    )
 
                 selector_score = detail_score.detach() if self.detail_detach_selector else detail_score
                 topk = min(self.detail_topk, N)
@@ -620,8 +570,6 @@ class STALLM(nn.Module):
                 detail_focus_target = selected_score.detach() if self.detail_detach_selector else selected_score
                 detail_attn_mean = detail_attn_weights.mean(dim=1)
                 detail_focus_loss = -(detail_focus_target * torch.log(detail_attn_mean + 1e-8)).sum(dim=-1).mean()
-                if self.detail_focus_weight > 0:
-                    other_loss.append(self.detail_focus_weight * detail_focus_loss)
 
                 gathered_cover = torch.gather(base_cover, 1, hard_idx)
                 other_loss.append(("metric/detail_gamma", detail_gamma.mean()))
@@ -665,15 +613,10 @@ class STALLM(nn.Module):
                     st_embedding=st_embedding,
                     slow_prior=slow_prior,
                     fast_prior=fast_prior,
-                    fast_residual=fast_residual,
                     log_metrics=True,
                 )
                 other_loss.extend(base_metrics)
 
-                if fast_queries is not None:
-                    slow_queries = self.sandglassAttn.hyper_nodes[:, : self.sag_tokens - self.rahm_fast_queries, :].repeat(B, 1, 1)
-                    query_tokens = torch.cat([fast_queries, slow_queries], dim=1)
-                    other_loss.append(("metric/rahm_fast_query_norm", fast_queries.norm(dim=-1).mean()))
                 st_embedding,attn_weights,query_tokens = self.sandglassAttn.encode(
                     st_embedding,
                     query_override=query_tokens,
@@ -706,7 +649,7 @@ class STALLM(nn.Module):
         time_tokens = None
         time_tokens_idx = None
         if self.use_timetoken:
-            time_tokens = self.timeTokenizer(x,te,mask)
+            time_tokens = self.timeTokenizer(x,te)
             time_tokens_idx = st_embedding.shape[1]
             st_embedding = torch.concat([time_tokens,st_embedding],dim=1)
 
@@ -735,9 +678,7 @@ class STALLM(nn.Module):
                     detail_input = detail_input * input_gate.unsqueeze(-1)
                 detail_out_subset = self.detailSandglassAttn.decode(detail_hidden, detail_input, query_override=query_tokens[1])
 
-                node_gate = 1.0 + self.detail_output_gate_alpha * (score_gate - 1.0)
-                node_gate = torch.clamp(node_gate, min=0.0, max=self.detail_gate_max)
-                detail_out_subset = detail_out_subset * (self.detail_residual_alpha * detail_gamma[:, None, None] * node_gate.unsqueeze(-1))
+                detail_out_subset = detail_out_subset * (self.detail_residual_alpha * detail_gamma[:, None, None])
                 detail_full = torch.zeros_like(spatial_token)
                 detail_full.scatter_add_(1, hard_idx.unsqueeze(-1).expand(-1, -1, detail_out_subset.shape[-1]), detail_out_subset)
                 decoded_state = base_out + detail_full

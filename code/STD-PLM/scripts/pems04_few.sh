@@ -28,7 +28,6 @@ python main.py \
     --dropout 0.05 \
     --trunc_k 64 \
     --weight_decay 0 \
-    --task prediction \
     --sandglassAttn \
     --sag_dim 128 \
     --sag_tokens 128 \
