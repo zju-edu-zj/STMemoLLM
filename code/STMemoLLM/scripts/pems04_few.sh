@@ -28,9 +28,9 @@ python main.py \
     --dropout 0.05 \
     --trunc_k 64 \
     --weight_decay 0 \
-    --sandglassAttn \
-    --sag_dim 128 \
-    --sag_tokens 128 \
+    --memory_enhanced_tokenizer \
+    --token_dim 128 \
+    --total_tokens 128 \
     --input_dim 1\
     --output_dim 1\
     --few_shot $few

@@ -9,22 +9,24 @@ DESC="PEMS07"
 
 EXTRA_ARGS=(
     --use_memory
-    --mem_num 128
-    --mem_dim 64
-    --mem_lam 0.05
-    --mem_mu 0.05
-    --mem_bias
-    --mem_bias_alpha 0.3
-    --selective_detail
-    --base_sag_tokens 96
-    --detail_sag_tokens 32
-    --detail_topk 96
-    --detail_cover_lambda 1.0
-    --detail_bias_alpha 1.0
-    --detail_residual_alpha 2.0
-    --detail_input_gate_alpha 1.0
-    --detail_gate_max 2.0
-    --detail_detach_selector
+    --prototype_num 128
+    --prototype_dim 64
+    --memory_separation_weight 0.05
+    --memory_compact_weight 0.05
+    --memory_nce_weight 0.05
+    --memory_nce_temperature 0.1
+    --preference_bias
+    --preference_bias_alpha 0.3
+    --memory_calibrated_router
+    --summary_tokens 96
+    --detail_tokens 32
+    --routed_nodes 96
+    --compression_deficiency_lambda 1.0
+    --router_bias_alpha 1.0
+    --detail_residual_scale 2.0
+    --router_gate_alpha 1.0
+    --router_gate_max 2.0
+    --detach_router_scores
 )
 
 python main.py \
@@ -56,9 +58,9 @@ python main.py \
     --dropout 0.05 \
     --trunc_k 64 \
     --weight_decay 0 \
-    --sandglassAttn \
-    --sag_dim 192 \
-    --sag_tokens 128 \
+    --memory_enhanced_tokenizer \
+    --token_dim 192 \
+    --total_tokens 128 \
     --input_dim 1 \
     --output_dim 1 \
     "${EXTRA_ARGS[@]}"

@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SRC_DIR="$(cd "${SCRIPT_DIR}/../src" && pwd)"
+
+cd "${SRC_DIR}"
+DESC="PEMS04" #represent the version
+
+EXTRA_ARGS=(
+    --use_memory
+    --prototype_num 64
+    --prototype_dim 64
+    --memory_separation_weight 0.05
+    --memory_compact_weight 0.05
+    --memory_nce_weight 0.05
+    --memory_nce_temperature 0.1
+    --preference_bias
+    --preference_bias_alpha 0.8
+    --memory_calibrated_router
+    --summary_tokens 112
+    --detail_tokens 16
+    --routed_nodes 48
+    --compression_deficiency_lambda 1.0
+    --router_bias_alpha 1.0
+    --detail_residual_scale 2.0
+    --router_gate_alpha 1.0
+    --router_gate_max 2.0
+    --detach_router_scores
+)
+
+#conda activate stdplm 
+python main.py \
+    --run_script '../scripts/pems04.sh' \
+    --data_path '../../../data/traffic/PEMS04/PEMS04.npz' \
+    --adj_filename ../../../data/traffic/PEMS04/PEMS04.csv \
+    --dataset PEMS04FLOW \
+    --desc "$DESC" \
+    --sample_len 12 \
+    --predict_len 12 \
+    --train_ratio 0.6 \
+    --val_ratio 0.2 \
+    --epoch 500 \
+    --val_epoch 1 \
+    --test_epoch 5 \
+    --batch_size 64\
+    --lr 0.001 \
+    --causal 0 \
+    --model gpt2 \
+    --patience 50 \
+    --ln_grad \
+    --lora \
+    --t_dim 64 \
+    --node_emb_dim 64 \
+    --node_embedding \
+    --llm_layers 3 \
+    --time_token \
+    --dropout 0.05 \
+    --trunc_k 64 \
+    --weight_decay 0 \
+    --memory_enhanced_tokenizer \
+    --token_dim 128 \
+    --total_tokens 128 \
+    --input_dim 1\
+    --output_dim 1 \
+    "${EXTRA_ARGS[@]}" \
+    "$@"
