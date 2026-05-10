@@ -7,13 +7,11 @@ STMemoLLM uses a memory-enhanced tokenizer to produce summary tokens and a memor
 ### Train and Test
 
 ```bash
-cd ./code/STD-PLM/src
+cd ./code/STMemoLLM
 
 # prediction
-bash '../scripts/pems03.sh'
+bash 'scripts/pems0x.sh'
 
-# few-shot
-bash '../scripts/pems04_few.sh'
 ```
 
 Each run will save a snapshot of the current `src/` directory and the launch script used (for example `pems04.sh`) into the corresponding log directory.
@@ -32,20 +30,12 @@ Each run will save a snapshot of the current `src/` directory and the launch scr
 --preference_bias : Use memory-derived prototype preference bias in tokenizer attention
 --prototype_num : Number of memory prototypes
 --prototype_dim : Memory prototype dimension
---memory_nce_weight : Weight of the memory prototype InfoNCE loss
---memory_nce_temperature : Temperature of the memory prototype InfoNCE loss
---memory_separation_weight : Weight of the memory separation loss
---memory_compact_weight : Weight of the memory compact loss
---memory_margin : Margin for the memory separation loss
+--memory_nce_weight : Weight of the normalized memory prototype InfoNCE loss
+--memory_nce_temperature : Temperature of the normalized memory prototype InfoNCE loss
 --compression_deficiency_lambda : Penalty for nodes already covered by summary tokens
 --contextual_deviation_beta : Strength of contextual deviation in the router preference
 --time_token : Add time token
 --model plm : Specify the PLM to use
 --llm_layers layers : Specify the layers of PLM
---few_shot ratio    :   Specify the ratio of few-shot
 --seed 42 : Set the random seed (default: 42)
---run_script path : Save the launch shell script into the log directory
 --debug : Print detailed diagnostic metrics
---zero_shot :   zero-shot
---from_pretrained_model model.pth   : Specify the trained model weights
-```

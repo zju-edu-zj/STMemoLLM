@@ -11,10 +11,8 @@ EXTRA_ARGS=(
     --use_memory
     --prototype_num 64
     --prototype_dim 64
-    --memory_separation_weight 0.05
-    --memory_compact_weight 0.05
-    --memory_nce_weight 0.05
-    --memory_nce_temperature 0.1
+    --memory_nce_weight 0.005
+    --memory_nce_temperature 0.2
     --preference_bias
     --preference_bias_alpha 0.8
     --memory_calibrated_router

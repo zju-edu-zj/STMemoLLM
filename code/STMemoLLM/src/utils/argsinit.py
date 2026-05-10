@@ -48,7 +48,7 @@ def AddModelArgs(parser):
     parser.add_argument("--memory_nce_weight", dest="memory_nce_weight",
                         default=0.0, type=float, help="weight of the memory prototype InfoNCE loss")
     parser.add_argument("--memory_nce_temperature", dest="memory_nce_temperature",
-                        default=0.1, type=float, help="temperature of the memory prototype InfoNCE loss")
+                        default=0.2, type=float, help="temperature of the memory prototype InfoNCE loss")
     parser.add_argument("--memory_separation_weight", dest="memory_separation_weight",
                         default=0.0, type=float, help="weight of memory separation loss")
     parser.add_argument("--memory_compact_weight", dest="memory_compact_weight",

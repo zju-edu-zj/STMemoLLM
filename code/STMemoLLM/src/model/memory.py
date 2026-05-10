@@ -78,7 +78,9 @@ class ParametricMemory(nn.Module):
         attn: torch.Tensor,
         temperature: float = 0.1,
     ) -> torch.Tensor:
-        logits = torch.matmul(qm, self.memory.t()) / max(float(temperature), 1e-6)
+        query = F.normalize(qm, dim=-1)
+        memory = F.normalize(self.memory, dim=-1)
+        logits = torch.matmul(query, memory.t()) / max(float(temperature), 1e-6)
         target = attn.detach().argmax(dim=-1)
         return F.cross_entropy(logits.reshape(-1, self.mem_num), target.reshape(-1))
 

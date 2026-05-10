@@ -197,7 +197,7 @@ class STALLM(nn.Module):
                  use_timetoken = True, use_memory_enhanced_tokenizer = True, \
                  dropout = 0, trunc_k = 16, t_dim = 64,wo_conloss=False, \
                  use_memory: bool = False, prototype_num: int = 128, prototype_dim: int = 64, \
-                 memory_gate: bool = True, memory_nce_weight: float = 0.0, memory_nce_temperature: float = 0.1, \
+                 memory_gate: bool = True, memory_nce_weight: float = 0.0, memory_nce_temperature: float = 0.2, \
                  memory_separation_weight: float = 0.0, memory_compact_weight: float = 0.0, \
                  memory_margin: float = 1.0, memory_detach_posneg: bool = True, \
                  preference_bias: bool = False, preference_bias_alpha: float = 0.3, \
