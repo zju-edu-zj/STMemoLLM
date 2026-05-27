@@ -9,16 +9,18 @@ DESC="PEMS08" #represent the version
 
 EXTRA_ARGS=(
     --use_memory
-    --prototype_num 128
+    --prototype_num 96
     --prototype_dim 64
+    --memory_separation_weight 0.05
+    --memory_compact_weight 0.05
     --memory_nce_weight 0.005
     --memory_nce_temperature 0.2
     --preference_bias
     --preference_bias_alpha 0.3
     --memory_calibrated_router
-    --summary_tokens 112
-    --detail_tokens 16
-    --routed_nodes 48
+    --summary_tokens 72
+    --detail_tokens 24
+    --routed_nodes 32
     --compression_deficiency_lambda 1.0
     --router_bias_alpha 1.0
     --detail_residual_scale 2.0
@@ -56,7 +58,7 @@ python main.py \
     --weight_decay 0 \
     --memory_enhanced_tokenizer \
     --token_dim 128 \
-    --total_tokens 128 \
+    --total_tokens 96 \
     --input_dim 1\
     --output_dim 1\
     "${EXTRA_ARGS[@]}" \

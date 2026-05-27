@@ -19,11 +19,6 @@ Each run will save a snapshot of the current `src/` directory and the launch scr
 ### Arguments
 
 ```
---lora : Fine-tune the PLM with lora
---ln_grad : Train the layernorm of PLM
---wo_conloss  : Removing the constraint loss function
---memory_enhanced_tokenizer : Enable the memory-enhanced summary/detail tokenizer
---memory_calibrated_router : Enable the memory-calibrated router for detail tokens
 --summary_tokens : Number of summary tokens
 --detail_tokens : Number of detail tokens
 --routed_nodes : Number of nodes selected by the memory-calibrated router

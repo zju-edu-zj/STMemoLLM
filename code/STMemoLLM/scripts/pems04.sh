@@ -11,21 +11,20 @@ EXTRA_ARGS=(
     --use_memory
     --prototype_num 64
     --prototype_dim 64
-    --memory_nce_weight 0.005
-    --memory_nce_temperature 0.2
+    --memory_separation_weight 0.05
+    --memory_compact_weight 0.05
     --preference_bias
-    --preference_bias_alpha 0.8
+    --preference_bias_alpha 0.5
     --memory_calibrated_router
     --summary_tokens 112
     --detail_tokens 16
-    --routed_nodes 48
+    --routed_nodes 32
     --compression_deficiency_lambda 1.0
     --router_bias_alpha 1.0
     --detail_residual_scale 2.0
     --router_gate_alpha 1.0
     --router_gate_max 2.0
     --detach_router_scores
-    --debug
 )
 
 #conda activate stdplm 

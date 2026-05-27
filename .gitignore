@@ -24,9 +24,7 @@ env/
 Thumbs.db
 
 # Project-generated experiment artifacts
-code/STD-PLM/logs/
-code/STD-PLM/analysis_outputs/
-data/traffic/**/facts_bank*.pt
+code/STMemoLLM/logs
 
 # Optional local logs
 *.log

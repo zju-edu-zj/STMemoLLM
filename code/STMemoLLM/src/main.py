@@ -64,18 +64,32 @@ def TrainEpoch(loader, model, optim, loss_fn,  prompt_prefix,scaler, need_step :
     metric_sums = {}
     metric_counts = {}
     
-    for input, target, timestamp in loader:
+    for batch in loader:
+        if len(batch) == 5:
+            input, target, timestamp, cond_mask, ob_mask = batch
+        else:
+            input, target, timestamp = batch
+            cond_mask = torch.ones_like(input)
+            ob_mask = torch.ones(
+                input.shape[0],
+                input.shape[1] + args.predict_len,
+                input.shape[2],
+                input.shape[3],
+                device=input.device,
+                dtype=input.dtype,
+            )
         #(B,T,N,F)
         B,T,N,F = input.shape
 
+        input = torch.where(cond_mask == 0, 0, input)
         input = input.permute(0,2,1,3).contiguous().view(B,N,-1)
 
-        predict,other_loss = model(input,timestamp,prompt_prefix)
+        predict,other_loss = model(input,timestamp,prompt_prefix,cond_mask)
 
         predict = predict.view(B,N,-1,args.output_dim).permute(0,2,1,3).contiguous()
         predict = scaler.inverse_transform(predict)
 
-        eval_mask = torch.ones_like(target, dtype=torch.bool)[...,:args.output_dim]
+        eval_mask = ob_mask[:,-args.predict_len:].bool()[...,:args.output_dim]
         
         loss = loss_fn(predict[eval_mask],target[eval_mask])
 
@@ -118,25 +132,41 @@ def TestEpoch(loader, model,  prompt_prefix, scaler, save=False):
         model.eval()
         targets = []
         predicts = []
+        eval_masks = []
 
-        for input, target, timestamp in loader:
+        for batch in loader:
+            if len(batch) == 5:
+                input, target, timestamp, cond_mask, ob_mask = batch
+            else:
+                input, target, timestamp = batch
+                cond_mask = torch.ones_like(input)
+                ob_mask = torch.ones(
+                    input.shape[0],
+                    input.shape[1] + args.predict_len,
+                    input.shape[2],
+                    input.shape[3],
+                    device=input.device,
+                    dtype=input.dtype,
+                )
             B,T,N,F = input.shape
 
+            input = torch.where(cond_mask == 0, 0, input)
             input = input.permute(0,2,1,3).contiguous().view(B,N,-1)
 
 
-            predict,_ = model(input,timestamp,prompt_prefix)
+            predict,_ = model(input,timestamp,prompt_prefix,cond_mask)
 
             predict = predict.view(B,N,-1,args.output_dim).permute(0,2,1,3).contiguous()
 
-            eval_mask = torch.ones_like(target, dtype=torch.bool)[...,:args.output_dim]
+            eval_mask = ob_mask[:,-args.predict_len:].bool()[...,:args.output_dim]
 
             targets.append(target.detach())
             predicts.append(predict.detach())
+            eval_masks.append(eval_mask.detach())
 
         targets = torch.concat(targets,dim = 0)
         predicts = torch.concat(predicts,dim = 0)
-        eval_mask = torch.ones_like(targets, dtype=torch.bool)[...,:args.output_dim]
+        eval_mask = torch.concat(eval_masks,dim = 0)
 
         #targets = scaler.inverse_transform(targets)
         predicts = scaler.inverse_transform(predicts)
@@ -248,6 +278,10 @@ def getllm(args):
 def apply_nni_params(args):
     params = nni.get_next_parameter()
     tunable_keys = {
+        'token_config',
+        'total_tokens',
+        'summary_tokens',
+        'detail_tokens',
         'preference_bias_alpha',
         'prototype_num',
         'prototype_dim',
@@ -265,8 +299,35 @@ def apply_nni_params(args):
     for key, value in params.items():
         if key not in tunable_keys:
             raise ValueError(f"Unsupported NNI parameter for this search: {key}")
+        if key == 'token_config':
+            if isinstance(value, str):
+                parts = value.replace(',', ':').replace('_', ':').split(':')
+                total_tokens, summary_tokens, detail_tokens = [int(v) for v in parts]
+            elif isinstance(value, (tuple, list)) and len(value) == 3:
+                total_tokens, summary_tokens, detail_tokens = [int(v) for v in value]
+            elif isinstance(value, dict):
+                total_tokens = int(value['total_tokens'])
+                summary_tokens = int(value['summary_tokens'])
+                detail_tokens = int(value['detail_tokens'])
+            else:
+                raise ValueError(f"Unsupported token_config value: {value}")
+            if summary_tokens + detail_tokens != total_tokens:
+                raise ValueError(
+                    f"token_config expects summary_tokens + detail_tokens == total_tokens, "
+                    f"got {summary_tokens} + {detail_tokens} != {total_tokens}"
+                )
+            args.total_tokens = total_tokens
+            args.summary_tokens = summary_tokens
+            args.detail_tokens = detail_tokens
+            continue
         current_value = getattr(args, key)
         setattr(args, key, type(current_value)(value))
+
+    if args.summary_tokens + args.detail_tokens != args.total_tokens:
+        raise ValueError(
+            f"NNI parameters expect summary_tokens + detail_tokens == total_tokens, "
+            f"got {args.summary_tokens} + {args.detail_tokens} != {args.total_tokens}"
+        )
 
     return params
 

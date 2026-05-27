@@ -98,7 +98,7 @@ class Time2Token(nn.Module):
         
         self.sample_len = sample_len
 
-        in_features =  sample_len*features + tim_dim
+        in_features =  sample_len*features*2 + tim_dim
         hidden_size = (in_features + emb_dim)*2//3
         self.fc_state = nn.Sequential(
             nn.Linear(in_features, hidden_size),
@@ -106,7 +106,7 @@ class Time2Token(nn.Module):
             nn.Linear(hidden_size, emb_dim),
         )
 
-        input_dim = tim_dim + (sample_len-1)*features
+        input_dim = tim_dim + (sample_len-1)*features*2
         hidden_size = (input_dim+emb_dim)*2//3
         self.fc_grad = nn.Sequential(
             nn.Linear(input_dim, hidden_size),
@@ -116,12 +116,13 @@ class Time2Token(nn.Module):
 
         self.ln = nn.LayerNorm(emb_dim)
 
-    def forward(self,x,te):
+    def forward(self,x,te,mask):
         # te(B,T,tim_dim)
 
         B,N,TF = x.shape
 
         x = x.view(B,N,self.sample_len,-1) #B,N,T,F
+        x = torch.concat((x,mask.view(B,N,self.sample_len,-1)),dim=-1)
         x = x.mean(dim=1) #B,T,F
 
         state = x.view(B,1,-1)
@@ -143,7 +144,7 @@ class Node2Token(nn.Module):
     def __init__(self,sample_len, features, node_emb_dim, emb_dim, tim_dim, dropout, use_node_embedding):
         super().__init__()
 
-        in_features = sample_len*features
+        in_features = sample_len*features*2
         
         self.use_node_embedding = use_node_embedding
 
@@ -162,11 +163,16 @@ class Node2Token(nn.Module):
             nn.Linear(hidden_size,emb_dim),
         )
 
+        self.mask_token = nn.Linear(in_features=sample_len*features,out_features=emb_dim)
+
         self.ln = nn.LayerNorm(emb_dim)
 
-    def forward(self,x,te,ne):
-        #te(B,T,tim_dim)  ne(N,node_emb_dim)
+    def forward(self,x,te,ne,mask):
+        #te(B,T,tim_dim)  ne(N,node_emb_dim) mask(B,T,N,F)
         B,N,TF = x.shape
+
+        mask = mask.permute(0,2,1,3).contiguous().view(B,N,-1) #(B,N,TF)
+        x = torch.concat((x,mask),dim=-1)
 
         state = te[:,-1:,:].repeat(1,N,1)
         if self.use_node_embedding:
@@ -175,6 +181,7 @@ class Node2Token(nn.Module):
         state = self.state_fc(state)
 
         x = self.fc1(x) #B,N,D
+        x += self.mask_token(mask)
 
         out = state + x
 
@@ -413,14 +420,14 @@ class STALLM(nn.Module):
         fast_logits = (fast_logits - fast_logits.mean(dim=-1, keepdim=True)) / (fast_logits.std(dim=-1, keepdim=True) + 1e-8)
         if memory_node_conf is not None:
             conf = (memory_node_conf - memory_node_conf.mean(dim=-1, keepdim=True)) / (memory_node_conf.std(dim=-1, keepdim=True) + 1e-8)
-            fast_logits = fast_logits + 0.5 * conf
+        fast_logits = fast_logits + 0.5 * conf
         contextual_deviation = torch.softmax(fast_logits / self.contextual_deviation_temp, dim=-1)
         other_loss.append(("metric/contextual_deviation_entropy", -(contextual_deviation * torch.log(contextual_deviation + 1e-8)).sum(dim=-1).mean()))
         other_loss.append(("metric/contextual_deviation_top5_mass", torch.topk(contextual_deviation, k=min(5, contextual_deviation.shape[-1]), dim=-1).values.sum(dim=-1).mean()))
         return contextual_deviation
 
 
-    def forward(self,x:torch.FloatTensor,timestamp:torch.Tensor,prompt_prefix:Optional[torch.LongTensor], return_analysis: bool = False):
+    def forward(self,x:torch.FloatTensor,timestamp:torch.Tensor,prompt_prefix:Optional[torch.LongTensor],mask:Optional[torch.Tensor]=None, return_analysis: bool = False):
         other_loss = []
         analysis = {} if return_analysis else None
         self.last_analysis = None
@@ -429,6 +436,15 @@ class STALLM(nn.Module):
         timestamp = timestamp[:,:self.sample_len,:]
 
         B,N,TF = x.shape #(Batch,N,T*features)
+        if mask is None:
+            mask = torch.ones(
+                B,
+                self.sample_len,
+                N,
+                self.input_dim,
+                device=x.device,
+                dtype=x.dtype,
+            )
         # emb of time
         te = self.timeembedding(timestamp) #(B,T,tim_dim)
         # emb of nodes
@@ -438,7 +454,7 @@ class STALLM(nn.Module):
             ne = None
 
         # spatial token
-        spatial_token = self.spatialTokenizer(x,te,ne)
+        spatial_token = self.spatialTokenizer(x,te,ne,mask)
         slow_prior = None
         contextual_deviation = None
         memory_node_conf = None
@@ -663,7 +679,7 @@ class STALLM(nn.Module):
         time_tokens = None
         time_tokens_idx = None
         if self.use_timetoken:
-            time_tokens = self.timeTokenizer(x,te)
+            time_tokens = self.timeTokenizer(x,te,mask)
             time_tokens_idx = st_embedding.shape[1]
             st_embedding = torch.concat([time_tokens,st_embedding],dim=1)
 

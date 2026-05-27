@@ -33,17 +33,29 @@ class BasicDataset(torch.utils.data.Dataset):
     history: torch.Tensor
     target: torch.Tensor
     timestamp: torch.Tensor
+    cond_mask: Optional[torch.Tensor]
+    ob_mask: Optional[torch.Tensor]
 
-    def __init__(self, history, target, timestamp, training=False) -> None:
+    def __init__(self, history, target, timestamp, cond_mask=None, ob_mask=None, training=False) -> None:
         self.history = history
         self.target = target
         self.timestamp = timestamp
+        self.cond_mask = cond_mask
+        self.ob_mask = ob_mask
         self.training = training
 
     def __len__(self):
         return self.history.shape[0]
 
     def __getitem__(self, index):
+        if self.cond_mask is not None and self.ob_mask is not None:
+            return (
+                self.history[index],
+                self.target[index],
+                self.timestamp[index],
+                self.cond_mask[index],
+                self.ob_mask[index],
+            )
         return (
             self.history[index],
             self.target[index],
@@ -228,8 +240,10 @@ def make_sliding_dataset(
     y = sample[:, -output_len:, ...][..., :output_dim]
     x = scaler.transform(x)
     te = generate_sample_by_sliding_window(timestamp, sample_len=window_size)
+    ob_mask = torch.ones_like(sample[..., :input_dim])
+    cond_mask = ob_mask[:, :sample_len]
 
-    return BasicDataset(history=x, target=y, timestamp=te, training=training)
+    return BasicDataset(history=x, target=y, timestamp=te, cond_mask=cond_mask, ob_mask=ob_mask, training=training)
 
 
 
