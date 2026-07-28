@@ -49,6 +49,10 @@ def AddModelArgs(parser):
                         default=0.0, type=float, help="weight of the memory prototype InfoNCE loss")
     parser.add_argument("--memory_nce_temperature", dest="memory_nce_temperature",
                         default=0.2, type=float, help="temperature of the memory prototype InfoNCE loss")
+    parser.add_argument("--memory_nce_warmup_epochs", dest="memory_nce_warmup_epochs",
+                        default=0, type=int, help="epochs used to linearly warm up memory regularization")
+    parser.add_argument("--memory_balance_weight", dest="memory_balance_weight",
+                        default=0.0, type=float, help="weight of the global prototype usage balance loss")
     parser.add_argument("--memory_separation_weight", dest="memory_separation_weight",
                         default=0.0, type=float, help="weight of memory separation loss")
     parser.add_argument("--memory_compact_weight", dest="memory_compact_weight",
@@ -72,6 +76,8 @@ def AddModelArgs(parser):
                         help="temperature used to smooth contextual deviation scores")
     parser.add_argument("--memory_calibrated_router", dest="memory_calibrated_router",
                         action="store_true", help="enable the memory-calibrated router for detail tokens")
+    parser.add_argument("--disable_memory_calibrated_router", dest="disable_memory_calibrated_router",
+                        action="store_true", help="disable the memory-calibrated router even if a launch script enables it")
     parser.add_argument("--summary_tokens", dest="summary_tokens", default=64, type=int,
                         help="number of summary tokens")
     parser.add_argument("--detail_tokens", dest="detail_tokens", default=32, type=int,
@@ -95,6 +101,27 @@ def AddModelArgs(parser):
                         action="store_true", help="generate detail queries from the routed subgraph summary")
     parser.add_argument("--detail_query_scale", dest="detail_query_scale",
                         default=1.0, type=float, help="residual scale for adaptive detail queries")
+    parser.add_argument("--router_mode", choices=("legacy", "tri_rule"), default="legacy",
+                        help="router scoring implementation")
+    parser.add_argument("--router_use_residual", action="store_true",
+                        help="route summary reconstruction residuals instead of full node tokens")
+    parser.add_argument("--router_weight_deviation", default=1.0, type=float,
+                        help="initial weight of graph-local residual deviation")
+    parser.add_argument("--router_weight_alignment", default=0.25, type=float,
+                        help="initial weight of prototype top-1/top-2 cosine margin")
+    parser.add_argument("--router_weight_coverage", default=0.5, type=float,
+                        help="initial penalty weight for summary coverage")
+    parser.add_argument("--learnable_router_weights", action="store_true",
+                        help="learn non-negative tri-rule fusion weights")
+    parser.add_argument("--router_ablate",
+                        choices=("none", "coverage", "deviation", "alignment", "random"),
+                        default="none", help="remove one tri-rule criterion or use random TopK")
+    parser.add_argument("--learned_detail_gate", action="store_true",
+                        help="use a sample-adaptive sigmoid gate for the detail correction")
+    parser.add_argument("--detail_gate_init", default=0.2, type=float,
+                        help="initial value of the learned detail gate")
+    parser.add_argument("--detail_gate_warmup_epochs", default=0, type=int,
+                        help="epochs used to blend from the fixed initial detail gate")
 
 
 def AddDataArgs(parser):
@@ -162,6 +189,9 @@ def InitArgs(argv=None):
     parser.add_argument("--nni" , action="store_true")
 
     parser.add_argument("--save_result" , action="store_true")
+
+    parser.add_argument("--skip_final_test", action="store_true",
+                            help="skip final test evaluation during validation-only model selection")
 
     parser.add_argument("--debug" , action="store_true",
                             help="print detailed diagnostic metrics")

@@ -28,3 +28,7 @@ code/STMemoLLM/logs
 
 # Optional local logs
 *.log
+
+data/UrbanData/
+
+data/traffic/PEMS04/facts_bank_pems04.pt

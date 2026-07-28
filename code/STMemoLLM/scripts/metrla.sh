@@ -11,13 +11,16 @@ EXTRA_ARGS=(
     --use_memory
     --prototype_num 96
     --prototype_dim 64
-    --memory_separation_weight 0.05
-    --memory_compact_weight 0.05
-    --memory_nce_weight 0.01
+    --memory_nce_weight 0.001
     --memory_nce_temperature 0.2
     --preference_bias
     --preference_bias_alpha 0.3
     --memory_calibrated_router
+    --router_mode tri_rule
+    --router_use_residual
+    --learned_detail_gate
+    --learnable_router_weights
+    --detail_gate_warmup_epochs 10
     --summary_tokens 64
     --detail_tokens 32
     --routed_nodes 48

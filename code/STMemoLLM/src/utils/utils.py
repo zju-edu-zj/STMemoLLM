@@ -39,7 +39,7 @@ def check_dir(path:str ,mkdir=False):
     if os.path.exists(path):
         return True
     elif mkdir:
-        os.mkdir(path)
+        os.makedirs(path, exist_ok=True)
         return True
     
     return False

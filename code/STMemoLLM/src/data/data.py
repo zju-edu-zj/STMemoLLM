@@ -71,7 +71,7 @@ def load_data(
     )
 
     train_loader = data_loader(train_set, batch_size=batch_size, seed=seed)
-    val_loader = data_loader(val_set, batch_size=batch_size, seed=seed)
+    val_loader = data_loader(val_set, batch_size=batch_size, shuffle=False, drop_last=False, seed=seed)
     test_loader = data_loader(test_set, batch_size=batch_size, shuffle=False, drop_last=False, seed=seed)
 
     scaler = dataprovider.scaler

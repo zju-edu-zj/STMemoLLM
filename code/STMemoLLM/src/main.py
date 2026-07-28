@@ -13,6 +13,7 @@ from utils.argsinit import InitArgs
 import copy
 import nni
 import random
+import time
 import uuid
 
 random_str = lambda : uuid.uuid4().hex[:6]
@@ -84,7 +85,18 @@ def TrainEpoch(loader, model, optim, loss_fn,  prompt_prefix,scaler, need_step :
         input = torch.where(cond_mask == 0, 0, input)
         input = input.permute(0,2,1,3).contiguous().view(B,N,-1)
 
-        predict,other_loss = model(input,timestamp,prompt_prefix,cond_mask)
+        collect_router_analysis = (
+            args.debug
+            and (not need_step)
+            and getattr(model, "use_memory_calibrated_router", False)
+        )
+        if collect_router_analysis:
+            predict, other_loss, router_analysis = model(
+                input, timestamp, prompt_prefix, cond_mask, return_analysis=True
+            )
+        else:
+            predict,other_loss = model(input,timestamp,prompt_prefix,cond_mask)
+            router_analysis = None
 
         predict = predict.view(B,N,-1,args.output_dim).permute(0,2,1,3).contiguous()
         predict = scaler.inverse_transform(predict)
@@ -92,6 +104,31 @@ def TrainEpoch(loader, model, optim, loss_fn,  prompt_prefix,scaler, need_step :
         eval_mask = ob_mask[:,-args.predict_len:].bool()[...,:args.output_dim]
         
         loss = loss_fn(predict[eval_mask],target[eval_mask])
+
+        if router_analysis is not None:
+            summary_predict = router_analysis["summary_pred"]
+            summary_predict = summary_predict.view(B, N, -1, args.output_dim).permute(0, 2, 1, 3).contiguous()
+            summary_predict = scaler.inverse_transform(summary_predict)
+            routed = router_analysis["routed_mask"][:, None, :, None].bool().expand_as(eval_mask)
+            selected_mask = eval_mask & routed
+            nonselected_mask = eval_mask & (~routed)
+            if selected_mask.any():
+                summary_selected_mae = torch.abs(summary_predict[selected_mask] - target[selected_mask]).mean()
+                full_selected_mae = torch.abs(predict[selected_mask] - target[selected_mask]).mean()
+                other_loss.append(("metric/router_summary_selected_mae", summary_selected_mae.detach()))
+                other_loss.append(("metric/router_full_selected_mae", full_selected_mae.detach()))
+                other_loss.append((
+                    "metric/router_selected_mae_gain",
+                    (summary_selected_mae - full_selected_mae).detach(),
+                ))
+            if nonselected_mask.any():
+                summary_nonselected_mae = torch.abs(
+                    summary_predict[nonselected_mask] - target[nonselected_mask]
+                ).mean()
+                other_loss.append((
+                    "metric/router_summary_nonselected_mae",
+                    summary_nonselected_mae.detach(),
+                ))
 
         loss_item += loss.item()
         count += 1
@@ -196,7 +233,7 @@ def Train(args,mylogger,model,prompt_prefix,scaler):
     #optim = torch.optim.AdamW(params=filter(lambda x : x.requires_grad, model.parameters()),lr=lr,weight_decay=args.weight_decay)
     optim = torch.optim.AdamW([
         {'params': (p for name, p in model.named_parameters() if ('bias' not in name) and p.requires_grad), 'weight_decay': args.weight_decay},
-        {'params': (p for name, p in model.named_parameters() if ('bias' in name) and p.requires_grad)}
+        {'params': (p for name, p in model.named_parameters() if ('bias' in name) and p.requires_grad), 'weight_decay': 0.0}
     ],lr=lr)
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optim, mode='min', factor=0.1, patience=10,min_lr=1e-6)
 
@@ -210,12 +247,31 @@ def Train(args,mylogger,model,prompt_prefix,scaler):
 
     for epoch in range(max_epoch):
 
+        if args.memory_nce_warmup_epochs > 0:
+            memory_regularization_scale = min(1.0, epoch / args.memory_nce_warmup_epochs)
+        else:
+            memory_regularization_scale = 1.0
+        model.set_memory_regularization_scale(memory_regularization_scale)
+
+        if args.detail_gate_warmup_epochs > 0:
+            detail_gate_warmup_scale = min(1.0, epoch / args.detail_gate_warmup_epochs)
+        else:
+            detail_gate_warmup_scale = 1.0
+        model.set_detail_gate_warmup_scale(detail_gate_warmup_scale)
+
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        train_epoch_start = time.perf_counter()
         train_loss, train_metrics = TrainEpoch(train_loader,model,optim,loss_fn,prompt_prefix,scaler,need_step=True)
+        if torch.cuda.is_available():
+            torch.cuda.synchronize()
+        train_epoch_seconds = time.perf_counter() - train_epoch_start
 
         train_loss_line['x'].append(epoch)
         train_loss_line['y'].append(train_loss)
 
         mylogger.info(f"epoch {epoch} train_loss:{train_loss}")
+        mylogger.info(f"[Efficiency] epoch {epoch} train_time_seconds:{train_epoch_seconds:.6f}")
         if args.debug and train_metrics:
             mylogger.info(f"[TrainMetrics] epoch {epoch} {format_metric_dict(train_metrics)}")
 
@@ -239,7 +295,7 @@ def Train(args,mylogger,model,prompt_prefix,scaler):
                 mylogger.info(f"[ValidationMetrics] epoch {epoch} {format_metric_dict(val_metrics)}")
             scheduler.step(val_loss)
 
-        if epoch % test_epoch == 0:
+        if test_epoch > 0 and epoch % test_epoch == 0:
 
             mae_pred, rmse_pred, mape_pred = TestEpoch(test_loader,model,prompt_prefix,scaler=scaler)
             mylogger.info(f"[Test][prediction] epoch {epoch} mae:{mae_pred} rmse:{rmse_pred} mape:{mape_pred}")
@@ -258,8 +314,11 @@ def Train(args,mylogger,model,prompt_prefix,scaler):
     
     model.load_state_dict(best_model,strict=False)
 
-    mae_pred, rmse_pred, mape_pred = TestEpoch(test_loader,model,prompt_prefix,scaler,save=args.save_result)
-    mylogger.info(f"[Test][prediction] best model mae:{mae_pred} rmse:{rmse_pred} mape:{mape_pred}")   
+    if args.skip_final_test:
+        mylogger.info("[Test] skipped final evaluation")
+    else:
+        mae_pred, rmse_pred, mape_pred = TestEpoch(test_loader,model,prompt_prefix,scaler,save=args.save_result)
+        mylogger.info(f"[Test][prediction] best model mae:{mae_pred} rmse:{rmse_pred} mape:{mape_pred}")
 
     draw_loss_line(train_loss_line,val_loss_line,os.path.join(LOG_DIR,'loss.png'))
 
@@ -289,6 +348,9 @@ def apply_nni_params(args):
         'router_gate_alpha',
         'detail_residual_scale',
         'router_bias_alpha',
+        'router_weight_deviation',
+        'router_weight_alignment',
+        'router_weight_coverage',
         'memory_nce_weight',
         'memory_nce_temperature',
         'memory_separation_weight',
@@ -390,19 +452,27 @@ if __name__ == '__main__':
                     use_memory=args.use_memory, prototype_num=args.prototype_num, prototype_dim=args.prototype_dim, \
                     memory_gate=not args.disable_memory_gate, memory_nce_weight=args.memory_nce_weight, \
                     memory_nce_temperature=args.memory_nce_temperature, \
+                    memory_balance_weight=args.memory_balance_weight, \
                     memory_separation_weight=args.memory_separation_weight, memory_compact_weight=args.memory_compact_weight, \
                     memory_margin=args.memory_margin, memory_detach_posneg=not args.memory_no_detach_posneg, \
                     preference_bias=args.preference_bias, \
                     preference_bias_alpha=args.preference_bias_alpha, preference_bias_frac=args.preference_bias_frac, \
                     contextual_deviation_beta=args.contextual_deviation_beta, contextual_deviation_temp=args.contextual_deviation_temp, \
-                    use_memory_calibrated_router=args.memory_calibrated_router, summary_tokens=args.summary_tokens, \
+                    use_memory_calibrated_router=(args.memory_calibrated_router and not args.disable_memory_calibrated_router), summary_tokens=args.summary_tokens, \
                     detail_tokens=args.detail_tokens, routed_nodes=args.routed_nodes, \
                     compression_deficiency_lambda=args.compression_deficiency_lambda, \
                     router_bias_alpha=args.router_bias_alpha, \
                     detail_residual_scale=args.detail_residual_scale, router_gate_alpha=args.router_gate_alpha, \
                     router_gate_max=args.router_gate_max, \
                     detach_router_scores=args.detach_router_scores, \
-                    adaptive_detail_queries=args.adaptive_detail_queries, detail_query_scale=args.detail_query_scale).cuda()
+                    adaptive_detail_queries=args.adaptive_detail_queries, detail_query_scale=args.detail_query_scale, \
+                    router_mode=args.router_mode, router_use_residual=args.router_use_residual, \
+                    router_weight_deviation=args.router_weight_deviation, \
+                    router_weight_alignment=args.router_weight_alignment, \
+                    router_weight_coverage=args.router_weight_coverage, \
+                    learnable_router_weights=args.learnable_router_weights, \
+                    router_ablate=args.router_ablate, learned_detail_gate=args.learned_detail_gate, \
+                    detail_gate_init=args.detail_gate_init).cuda()
     
     if not args.from_pretrained_model is None:
         model.load(args.from_pretrained_model)

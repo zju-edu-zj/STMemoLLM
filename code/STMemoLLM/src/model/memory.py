@@ -52,9 +52,15 @@ class ParametricMemory(nn.Module):
         p = torch.clamp(p, min=eps)
         return p / p.sum()
 
-    def attend(self, z: torch.Tensor) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def attend(
+        self,
+        z: torch.Tensor,
+        temperature: float = 0.2,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         qm = self.Wq(z)
-        logits = torch.matmul(qm, self.memory.t())
+        query = F.normalize(qm, dim=-1)
+        memory = F.normalize(self.memory, dim=-1)
+        logits = torch.matmul(query, memory.t()) / max(float(temperature), 1e-6)
         attn = F.softmax(logits, dim=-1)
         v = torch.matmul(attn, self.memory)
         return qm, attn, v
@@ -83,6 +89,11 @@ class ParametricMemory(nn.Module):
         logits = torch.matmul(query, memory.t()) / max(float(temperature), 1e-6)
         target = attn.detach().argmax(dim=-1)
         return F.cross_entropy(logits.reshape(-1, self.mem_num), target.reshape(-1))
+
+    def balance_loss(self, attn: torch.Tensor, eps: float = 1e-8) -> torch.Tensor:
+        usage = attn.mean(dim=(0, 1))
+        usage = usage / usage.sum().clamp_min(eps)
+        return (usage * torch.log(usage * self.mem_num + eps)).sum()
 
     def aux_losses(
         self,
