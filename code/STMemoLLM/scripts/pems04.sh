@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="$(cd "${SCRIPT_DIR}/../src" && pwd)"
 
 cd "${SRC_DIR}"
-DESC="PEMS04" #represent the version
+DESC="PEMS04"
 
 EXTRA_ARGS=(
     --use_memory
@@ -14,25 +14,24 @@ EXTRA_ARGS=(
     --memory_nce_weight 0.001
     --memory_nce_temperature 0.2
     --preference_bias
-    --preference_bias_alpha 0.5
+    --preference_bias_alpha 0.3
     --memory_calibrated_router
     --router_mode tri_rule
-    --router_use_residual
-    --learned_detail_gate
-    --learnable_router_weights
-    --detail_gate_warmup_epochs 10
+    --router_fusion mlp
+    --router_weight_deviation 1.0
+    --router_weight_alignment 1.0
+    --router_weight_coverage 1.0
     --summary_tokens 112
     --detail_tokens 16
     --routed_nodes 32
     --compression_deficiency_lambda 1.0
     --router_bias_alpha 1.0
-    --detail_residual_scale 2.0
+    --detail_residual_scale 1.5
     --router_gate_alpha 1.0
     --router_gate_max 2.0
     --detach_router_scores
 )
 
-#conda activate stdplm 
 python main.py \
     --run_script '../scripts/pems04.sh' \
     --data_path '../../../data/traffic/PEMS04/PEMS04.npz' \
@@ -43,14 +42,14 @@ python main.py \
     --predict_len 12 \
     --train_ratio 0.6 \
     --val_ratio 0.2 \
-    --epoch 500 \
     --val_epoch 1 \
     --test_epoch 5 \
     --batch_size 64\
     --lr 0.001 \
     --causal 0 \
     --model gpt2 \
-    --patience 50 \
+    --epoch 300 \
+    --patience 10 \
     --ln_grad \
     --lora \
     --t_dim 64 \

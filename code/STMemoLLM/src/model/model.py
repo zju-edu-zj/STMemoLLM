@@ -222,9 +222,11 @@ class STALLM(nn.Module):
                  adaptive_detail_queries: bool = False, detail_query_scale: float = 1.0, \
                  router_mode: str = "legacy", router_use_residual: bool = False, \
                  router_weight_deviation: float = 1.0, router_weight_alignment: float = 0.25, \
-                 router_weight_coverage: float = 0.5, learnable_router_weights: bool = False, \
+                 router_weight_coverage: float = 0.5, \
+                 router_fusion: str = "linear", router_node_bias: bool = False, \
                  router_ablate: str = "none", learned_detail_gate: bool = False, \
-                 detail_gate_init: float = 0.2):
+                 detail_gate_scope: str = "sample", detail_gate_init: float = 0.2, detail_gate_min: float = 0.0, \
+                 detail_gate_max: float = 1.0):
         super().__init__()
 
         self.topological_sort_node = True
@@ -273,34 +275,64 @@ class STALLM(nn.Module):
         self.detail_query_scale = float(detail_query_scale)
         self.router_mode = str(router_mode).lower()
         self.router_use_residual = bool(router_use_residual)
-        self.learnable_router_weights = bool(learnable_router_weights)
+        self.router_fusion = str(router_fusion).lower()
+        self.use_router_node_bias = bool(router_node_bias)
         self.router_ablate = str(router_ablate).lower()
         self.learned_detail_gate = bool(learned_detail_gate)
-        self.detail_gate_init = float(min(max(detail_gate_init, 1e-4), 1.0 - 1e-4))
+        self.detail_gate_scope = str(detail_gate_scope).lower()
+        self.detail_gate_min = float(max(0.0, detail_gate_min))
+        self.detail_gate_max = float(min(1.0, detail_gate_max))
+        if self.detail_gate_max <= self.detail_gate_min:
+            raise ValueError("detail_gate_max must be greater than detail_gate_min")
+        self.detail_gate_init = float(min(max(
+            detail_gate_init,
+            self.detail_gate_min + 1e-4,
+        ), self.detail_gate_max - 1e-4))
         self.detail_gate_warmup_scale = 1.0
 
         valid_router_modes = {"legacy", "tri_rule"}
+        valid_router_fusions = {"linear", "mlp"}
         valid_router_ablations = {"none", "coverage", "deviation", "alignment", "random"}
+        valid_detail_gate_scopes = {"sample", "node"}
         if self.router_mode not in valid_router_modes:
             raise ValueError(f"router_mode must be one of {sorted(valid_router_modes)}, got {router_mode}")
         if self.router_ablate not in valid_router_ablations:
             raise ValueError(
                 f"router_ablate must be one of {sorted(valid_router_ablations)}, got {router_ablate}"
             )
+        if self.router_fusion not in valid_router_fusions:
+            raise ValueError(
+                f"router_fusion must be one of {sorted(valid_router_fusions)}, got {router_fusion}"
+            )
+        if self.detail_gate_scope not in valid_detail_gate_scopes:
+            raise ValueError(
+                "detail_gate_scope must be one of "
+                f"{sorted(valid_detail_gate_scopes)}, got {detail_gate_scope}"
+            )
         if self.use_memory_calibrated_router and self.router_mode == "tri_rule" and not self.use_memory:
             raise ValueError("router_mode=tri_rule requires use_memory=True for prototype alignment.")
         if self.router_use_residual and self.router_mode != "tri_rule":
             raise ValueError("router_use_residual requires router_mode=tri_rule.")
+        if self.use_router_node_bias and self.router_mode != "tri_rule":
+            raise ValueError("router_node_bias requires router_mode=tri_rule.")
 
         initial_router_weights = torch.tensor(
             [router_weight_deviation, router_weight_alignment, router_weight_coverage],
             dtype=torch.float32,
         ).clamp_min(1e-6)
-        if self.learnable_router_weights:
-            raw_weights = torch.log(torch.expm1(initial_router_weights))
-            self.router_rule_raw_weights = nn.Parameter(raw_weights)
-        else:
-            self.register_buffer("router_rule_fixed_weights", initial_router_weights)
+        self.register_buffer("router_rule_fixed_weights", initial_router_weights)
+
+        if self.router_fusion == "mlp":
+            self.router_fusion_delta = nn.Sequential(
+                nn.Linear(3, 16),
+                nn.GELU(),
+                nn.Linear(16, 1),
+            )
+            nn.init.zeros_(self.router_fusion_delta[-1].weight)
+            nn.init.zeros_(self.router_fusion_delta[-1].bias)
+
+        if self.use_router_node_bias:
+            self.router_node_bias = nn.Parameter(torch.zeros(len(self.node_order)))
 
         if self.use_memory:
             if adj_mx is None:
@@ -355,10 +387,13 @@ class STALLM(nn.Module):
                         nn.Linear(gate_hidden, 1),
                     )
                     nn.init.zeros_(self.detail_gate[-1].weight)
-                    nn.init.constant_(
-                        self.detail_gate[-1].bias,
-                        math.log(self.detail_gate_init / (1.0 - self.detail_gate_init)),
+                    gate_fraction = (
+                        (self.detail_gate_init - self.detail_gate_min)
+                        / (self.detail_gate_max - self.detail_gate_min)
                     )
+                    nn.init.constant_(self.detail_gate[-1].bias, math.log(
+                        gate_fraction / (1.0 - gate_fraction)
+                    ))
             else:
                 self.summaryTokenizer = TokenCompressor(token_dim=token_dim, token_count=total_tokens, emb_dim=self.emb_dim, sample_len=sample_len, features=input_dim ,dropout=dropout)
 
@@ -429,33 +464,31 @@ class STALLM(nn.Module):
         return (x - mean) / std.clamp_min(eps)
 
     def _router_rule_weights(self) -> torch.Tensor:
-        if self.learnable_router_weights:
-            return F.softplus(self.router_rule_raw_weights)
         return self.router_rule_fixed_weights
 
     def _build_summary_residual(
         self,
         node_tokens: torch.Tensor,
-        summary_tokens: torch.Tensor,
         summary_assignments: torch.Tensor,
         eps: float = 1e-8,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        # Normalize across summary queries so every node receives a convex reconstruction.
+        # Reconstruct in the original node-token space. Encoded summary tokens have
+        # passed through a projection and LayerNorm, so subtracting them directly
+        # does not define a meaningful compression residual.
+        summary_basis = torch.bmm(summary_assignments, node_tokens)
         node_to_summary = summary_assignments.transpose(1, 2)
         node_to_summary = node_to_summary / node_to_summary.sum(dim=-1, keepdim=True).clamp_min(eps)
-        coarse_nodes = torch.bmm(node_to_summary, summary_tokens)
+        coarse_nodes = torch.bmm(node_to_summary, summary_basis)
         return node_tokens - coarse_nodes, coarse_nodes
 
     def _build_tri_rule_router(
         self,
         node_tokens: torch.Tensor,
-        summary_tokens: torch.Tensor,
         summary_assignments: torch.Tensor,
         prototype_alignment: torch.Tensor,
     ):
         residual, coarse_nodes = self._build_summary_residual(
             node_tokens=node_tokens,
-            summary_tokens=summary_tokens,
             summary_assignments=summary_assignments,
         )
         neighbor_residual = torch.einsum("nm,bmd->bnd", self.router_adj_sorted, residual)
@@ -474,11 +507,20 @@ class STALLM(nn.Module):
             z_coverage = torch.zeros_like(z_coverage)
 
         weights = self._router_rule_weights().to(node_tokens.dtype)
-        priority = (
+        linear_priority = (
             weights[0] * z_deviation
             + weights[1] * z_alignment
             - weights[2] * z_coverage
         )
+        priority = linear_priority
+        if self.router_fusion == "mlp":
+            rule_features = torch.stack(
+                [z_deviation, z_alignment, -z_coverage],
+                dim=-1,
+            )
+            priority = priority + self.router_fusion_delta(rule_features).squeeze(-1)
+        if self.use_router_node_bias:
+            priority = priority + self.router_node_bias.to(priority.dtype)[None, :]
         router_score = torch.softmax(priority, dim=-1)
         selection_score = priority
 
@@ -500,6 +542,39 @@ class STALLM(nn.Module):
 
     def set_detail_gate_warmup_scale(self, scale: float) -> None:
         self.detail_gate_warmup_scale = float(min(max(scale, 0.0), 1.0))
+
+    def initialize_detail_from_summary(self) -> int:
+        if not hasattr(self, "detailTokenizer") or not hasattr(self, "summaryTokenizer"):
+            return 0
+
+        summary_state = self.summaryTokenizer.state_dict()
+        detail_state = self.detailTokenizer.state_dict()
+        compatible_state = {}
+        for name, detail_value in detail_state.items():
+            summary_value = summary_state.get(name)
+            if summary_value is None:
+                continue
+            if summary_value.shape == detail_value.shape:
+                compatible_state[name] = summary_value
+                continue
+            if (
+                name == "hyper_nodes"
+                and summary_value.ndim == 3
+                and detail_value.ndim == 3
+                and summary_value.shape[0] == detail_value.shape[0]
+                and summary_value.shape[2] == detail_value.shape[2]
+                and summary_value.shape[1] >= detail_value.shape[1]
+            ):
+                query_idx = torch.linspace(
+                    0,
+                    summary_value.shape[1] - 1,
+                    steps=detail_value.shape[1],
+                    device=summary_value.device,
+                ).round().long()
+                compatible_state[name] = summary_value.index_select(1, query_idx)
+
+        self.detailTokenizer.load_state_dict(compatible_state, strict=False)
+        return len(compatible_state)
 
     def _build_preference_bias(
         self,
@@ -557,7 +632,7 @@ class STALLM(nn.Module):
         return contextual_deviation
 
 
-    def forward(self,x:torch.FloatTensor,timestamp:torch.Tensor,prompt_prefix:Optional[torch.LongTensor],mask:Optional[torch.Tensor]=None, return_analysis: bool = False):
+    def forward(self,x:torch.FloatTensor,timestamp:torch.Tensor,prompt_prefix:Optional[torch.LongTensor],mask:Optional[torch.Tensor]=None, return_analysis: bool = False, detach_analysis: bool = True):
         other_loss = []
         analysis = {} if return_analysis else None
         self.last_analysis = None
@@ -706,7 +781,6 @@ class STALLM(nn.Module):
                         router_criteria,
                     ) = self._build_tri_rule_router(
                         node_tokens=st_embedding,
-                        summary_tokens=summary_tokens_encoded,
                         summary_assignments=summary_assignments,
                         prototype_alignment=prototype_alignment,
                     )
@@ -774,8 +848,14 @@ class STALLM(nn.Module):
                     )
 
                 if self.learned_detail_gate:
-                    gate_context = (routed_score.unsqueeze(-1) * routed_input).sum(dim=1)
-                    predicted_detail_gate = torch.sigmoid(self.detail_gate(gate_context)).squeeze(-1)
+                    if self.detail_gate_scope == "node":
+                        gate_context = routed_input
+                    else:
+                        gate_context = (routed_score.unsqueeze(-1) * routed_input).sum(dim=1)
+                    gate_fraction = torch.sigmoid(self.detail_gate(gate_context)).squeeze(-1)
+                    predicted_detail_gate = self.detail_gate_min + (
+                        self.detail_gate_max - self.detail_gate_min
+                    ) * gate_fraction
                     detail_gate = (
                         (1.0 - self.detail_gate_warmup_scale) * self.detail_gate_init
                         + self.detail_gate_warmup_scale * predicted_detail_gate
@@ -940,8 +1020,10 @@ class STALLM(nn.Module):
                 detail_out_subset = self.detailTokenizer.decode(detail_hidden, routed_input, query_override=query_tokens[1])
 
                 detail_scale = detail_gate if self.learned_detail_gate else router_mass
+                if detail_scale.ndim == 1:
+                    detail_scale = detail_scale[:, None]
                 detail_out_subset = detail_out_subset * (
-                    self.detail_residual_scale * detail_scale[:, None, None]
+                    self.detail_residual_scale * detail_scale[:, :, None]
                 )
                 detail_full = torch.zeros_like(spatial_token)
                 detail_full.scatter_add_(1, routed_idx.unsqueeze(-1).expand(-1, -1, detail_out_subset.shape[-1]), detail_out_subset)
@@ -965,30 +1047,31 @@ class STALLM(nn.Module):
                 time_tokens=time_tokens,
                 time_tokens_idx=time_tokens_idx,
             )
+            maybe_detach = (lambda value: value.detach()) if detach_analysis else (lambda value: value)
             analysis = {
-                "summary_pred": summary_pred.detach(),
-                "full_pred": out.detach(),
-                "detail_pred": (out - summary_pred).detach(),
-                "router_score": self._restore_node_order(router_score.detach()),
-                "router_priority": self._restore_node_order(router_priority.detach()),
-                "summary_coverage": self._restore_node_order(summary_coverage.detach()),
-                "routed_mask": self._restore_node_order(routed_mask.detach()),
-                "routed_score": routed_score.detach(),
-                "router_mass": router_mass.detach(),
-                "memory_node_conf": self._restore_node_order(memory_node_conf.detach()) if memory_node_conf is not None else None,
-                "slow_prior": self._restore_node_order(slow_prior.detach()) if slow_prior is not None else None,
-                "contextual_deviation": self._restore_node_order(contextual_deviation.detach()) if contextual_deviation is not None else None,
-                "prototype_alignment": self._restore_node_order(prototype_alignment.detach()) if prototype_alignment is not None else None,
+                "summary_pred": maybe_detach(summary_pred),
+                "full_pred": maybe_detach(out),
+                "detail_pred": maybe_detach(out - summary_pred),
+                "router_score": self._restore_node_order(maybe_detach(router_score)),
+                "router_priority": self._restore_node_order(maybe_detach(router_priority)),
+                "summary_coverage": self._restore_node_order(maybe_detach(summary_coverage)),
+                "routed_mask": self._restore_node_order(maybe_detach(routed_mask)),
+                "routed_score": maybe_detach(routed_score),
+                "router_mass": maybe_detach(router_mass),
+                "memory_node_conf": self._restore_node_order(maybe_detach(memory_node_conf)) if memory_node_conf is not None else None,
+                "slow_prior": self._restore_node_order(maybe_detach(slow_prior)) if slow_prior is not None else None,
+                "contextual_deviation": self._restore_node_order(maybe_detach(contextual_deviation)) if contextual_deviation is not None else None,
+                "prototype_alignment": self._restore_node_order(maybe_detach(prototype_alignment)) if prototype_alignment is not None else None,
                 "router_residual_norm": self._restore_node_order(
-                    torch.linalg.norm(router_residual.detach(), dim=-1)
+                    torch.linalg.norm(maybe_detach(router_residual), dim=-1)
                 ) if router_residual is not None else None,
                 "router_coverage": self._restore_node_order(
-                    router_criteria["coverage"].detach()
+                    maybe_detach(router_criteria["coverage"])
                 ) if router_criteria is not None else None,
                 "router_deviation": self._restore_node_order(
-                    router_criteria["deviation"].detach()
+                    maybe_detach(router_criteria["deviation"])
                 ) if router_criteria is not None else None,
-                "detail_gate": detail_gate.detach() if detail_gate is not None else None,
+                "detail_gate": maybe_detach(detail_gate) if detail_gate is not None else None,
             }
             self.last_analysis = analysis
             return out, other_loss, analysis

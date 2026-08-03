@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="$(cd "${SCRIPT_DIR}/../src" && pwd)"
 
 cd "${SRC_DIR}"
-DESC="PEMS08" #represent the version
+DESC="PEMS08"
 
 EXTRA_ARGS=(
     --use_memory
@@ -18,10 +18,10 @@ EXTRA_ARGS=(
     --preference_bias_alpha 0.3
     --memory_calibrated_router
     --router_mode tri_rule
-    --router_use_residual
-    --learned_detail_gate
-    --learnable_router_weights
-    --detail_gate_warmup_epochs 10
+    --router_fusion mlp
+    --router_weight_deviation 1.0
+    --router_weight_alignment 1.0
+    --router_weight_coverage 1.0
     --summary_tokens 72
     --detail_tokens 24
     --routed_nodes 48
@@ -42,14 +42,14 @@ python main.py \
     --predict_len 12 \
     --train_ratio 0.6 \
     --val_ratio 0.2 \
-    --epoch 500 \
+    --epoch 300 \
     --val_epoch 1 \
     --test_epoch 5 \
     --batch_size 64\
     --lr 0.001 \
     --causal 0 \
     --model gpt2 \
-    --patience 50 \
+    --patience 10 \
     --ln_grad \
     --lora \
     --t_dim 64 \

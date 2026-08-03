@@ -111,17 +111,40 @@ def AddModelArgs(parser):
                         help="initial weight of prototype top-1/top-2 cosine margin")
     parser.add_argument("--router_weight_coverage", default=0.5, type=float,
                         help="initial penalty weight for summary coverage")
-    parser.add_argument("--learnable_router_weights", action="store_true",
-                        help="learn non-negative tri-rule fusion weights")
+    parser.add_argument("--router_fusion", choices=("linear", "mlp"), default="linear",
+                        help="fusion function applied to the standardized three-rule features")
+    parser.add_argument("--router_node_bias", action="store_true",
+                        help="add a learned node-specific calibration intercept to tri-rule priority")
     parser.add_argument("--router_ablate",
                         choices=("none", "coverage", "deviation", "alignment", "random"),
                         default="none", help="remove one tri-rule criterion or use random TopK")
     parser.add_argument("--learned_detail_gate", action="store_true",
                         help="use a sample-adaptive sigmoid gate for the detail correction")
+    parser.add_argument("--detail_gate_scope", choices=("sample", "node"), default="sample",
+                        help="predict one detail gate per sample or per routed node")
     parser.add_argument("--detail_gate_init", default=0.2, type=float,
                         help="initial value of the learned detail gate")
+    parser.add_argument("--detail_gate_min", default=0.0, type=float,
+                        help="lower bound of the learned detail gate")
+    parser.add_argument("--detail_gate_max", default=1.0, type=float,
+                        help="upper bound of the learned detail gate")
     parser.add_argument("--detail_gate_warmup_epochs", default=0, type=int,
                         help="epochs used to blend from the fixed initial detail gate")
+    parser.add_argument("--router_calibration_weight", default=0.0, type=float,
+                        help="weight of listwise calibration against summary-only node errors")
+    parser.add_argument("--router_calibration_mode",
+                        choices=("listwise", "topk_bce"), default="listwise",
+                        help="objective used to align router scores with summary-only node errors")
+    parser.add_argument("--router_calibration_temperature", default=1.0, type=float,
+                        help="temperature of the router calibration target distribution")
+    parser.add_argument("--router_selected_loss_weight", default=0.0, type=float,
+                        help="extra forecasting loss weight over routed nodes")
+    parser.add_argument("--detail_residual_loss_weight", default=0.0, type=float,
+                        help="weight of direct detail-correction supervision on routed nodes")
+    parser.add_argument("--initialize_detail_from_summary", action="store_true",
+                        help="initialize the detail tokenizer from a loaded summary tokenizer")
+    parser.add_argument("--pretrained_lr_scale", default=1.0, type=float,
+                        help="learning-rate multiplier for parameters outside new router/detail modules")
 
 
 def AddDataArgs(parser):
@@ -192,6 +215,9 @@ def InitArgs(argv=None):
 
     parser.add_argument("--skip_final_test", action="store_true",
                             help="skip final test evaluation during validation-only model selection")
+
+    parser.add_argument("--force_final_test", action="store_true",
+                            help="run final test even when a replayed command contains --skip_final_test")
 
     parser.add_argument("--debug" , action="store_true",
                             help="print detailed diagnostic metrics")

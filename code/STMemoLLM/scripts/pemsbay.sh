@@ -4,7 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SRC_DIR="$(cd "${SCRIPT_DIR}/../src" && pwd)"
 LOG_ROOT="${LOG_ROOT:-../../../data/logs}"
-DESC="PEMSBAY_sdb_n325"
+DESC="PEMSBAY"
 
 cd "${SRC_DIR}"
 
@@ -18,10 +18,10 @@ EXTRA_ARGS=(
     --preference_bias_alpha 0.3
     --memory_calibrated_router
     --router_mode tri_rule
-    --router_use_residual
-    --learned_detail_gate
-    --learnable_router_weights
-    --detail_gate_warmup_epochs 10
+    --router_fusion mlp
+    --router_weight_deviation 1.0
+    --router_weight_alignment 1.0
+    --router_weight_coverage 1.0
     --summary_tokens 112
     --detail_tokens 16
     --routed_nodes 48
@@ -43,14 +43,14 @@ python main.py \
     --predict_len 12 \
     --train_ratio 0.7 \
     --val_ratio 0.1 \
-    --epoch 200 \
+    --epoch 300 \
     --val_epoch 1 \
     --test_epoch 5 \
     --batch_size 64 \
     --lr 0.001 \
     --causal 0 \
     --model gpt2 \
-    --patience 20 \
+    --patience 10 \
     --ln_grad \
     --lora \
     --t_dim 64 \

@@ -13,7 +13,6 @@ from utils.argsinit import InitArgs
 import copy
 import nni
 import random
-import time
 import uuid
 
 random_str = lambda : uuid.uuid4().hex[:6]
@@ -85,14 +84,23 @@ def TrainEpoch(loader, model, optim, loss_fn,  prompt_prefix,scaler, need_step :
         input = torch.where(cond_mask == 0, 0, input)
         input = input.permute(0,2,1,3).contiguous().view(B,N,-1)
 
+        needs_router_training_signal = need_step and (
+            args.router_calibration_weight > 0
+            or args.router_selected_loss_weight > 0
+            or args.detail_residual_loss_weight > 0
+        )
         collect_router_analysis = (
-            args.debug
-            and (not need_step)
-            and getattr(model, "use_memory_calibrated_router", False)
+            getattr(model, "use_memory_calibrated_router", False)
+            and ((args.debug and (not need_step)) or needs_router_training_signal)
         )
         if collect_router_analysis:
             predict, other_loss, router_analysis = model(
-                input, timestamp, prompt_prefix, cond_mask, return_analysis=True
+                input,
+                timestamp,
+                prompt_prefix,
+                cond_mask,
+                return_analysis=True,
+                detach_analysis=not need_step,
             )
         else:
             predict,other_loss = model(input,timestamp,prompt_prefix,cond_mask)
@@ -121,6 +129,25 @@ def TrainEpoch(loader, model, optim, loss_fn,  prompt_prefix,scaler, need_step :
                     "metric/router_selected_mae_gain",
                     (summary_selected_mae - full_selected_mae).detach(),
                 ))
+                if need_step and args.router_selected_loss_weight > 0:
+                    other_loss.append(args.router_selected_loss_weight * full_selected_mae)
+                    other_loss.append((
+                        "metric/router_selected_aux_loss",
+                        full_selected_mae.detach(),
+                    ))
+                if need_step and args.detail_residual_loss_weight > 0:
+                    detail_predict = predict - summary_predict
+                    residual_target = target - summary_predict.detach()
+                    detail_residual_loss = torch.abs(
+                        detail_predict[selected_mask] - residual_target[selected_mask]
+                    ).mean()
+                    other_loss.append(
+                        args.detail_residual_loss_weight * detail_residual_loss
+                    )
+                    other_loss.append((
+                        "metric/detail_residual_aux_loss",
+                        detail_residual_loss.detach(),
+                    ))
             if nonselected_mask.any():
                 summary_nonselected_mae = torch.abs(
                     summary_predict[nonselected_mask] - target[nonselected_mask]
@@ -128,6 +155,51 @@ def TrainEpoch(loader, model, optim, loss_fn,  prompt_prefix,scaler, need_step :
                 other_loss.append((
                     "metric/router_summary_nonselected_mae",
                     summary_nonselected_mae.detach(),
+                ))
+
+            if need_step and args.router_calibration_weight > 0:
+                mask_float = eval_mask.to(summary_predict.dtype)
+                node_error = (
+                    torch.abs(summary_predict - target) * mask_float
+                ).sum(dim=(1, 3)) / mask_float.sum(dim=(1, 3)).clamp_min(1.0)
+                router_priority = router_analysis["router_priority"]
+                topk = min(getattr(model, "routed_nodes", N), N)
+                difficult_idx = torch.topk(node_error.detach(), k=topk, dim=-1).indices
+                difficult_target = torch.zeros_like(router_priority)
+                difficult_target.scatter_(1, difficult_idx, 1.0)
+                if args.router_calibration_mode == "topk_bce":
+                    pos_weight = router_priority.new_tensor(
+                        max(N - topk, 1) / max(topk, 1)
+                    )
+                    router_calibration_loss = torch.nn.functional.binary_cross_entropy_with_logits(
+                        router_priority,
+                        difficult_target,
+                        pos_weight=pos_weight,
+                    )
+                else:
+                    temperature = max(args.router_calibration_temperature, 1e-6)
+                    target_distribution = torch.softmax(node_error.detach() / temperature, dim=-1)
+                    router_log_probability = torch.log_softmax(
+                        router_priority / temperature,
+                        dim=-1,
+                    )
+                    router_calibration_loss = -(
+                        target_distribution * router_log_probability
+                    ).sum(dim=-1).mean()
+                predicted_idx = torch.topk(router_priority.detach(), k=topk, dim=-1).indices
+                calibration_recall = torch.gather(
+                    difficult_target,
+                    1,
+                    predicted_idx,
+                ).mean()
+                other_loss.append(args.router_calibration_weight * router_calibration_loss)
+                other_loss.append((
+                    "metric/router_calibration_loss",
+                    router_calibration_loss.detach(),
+                ))
+                other_loss.append((
+                    "metric/router_calibration_topk_recall",
+                    calibration_recall.detach(),
                 ))
 
         loss_item += loss.item()
@@ -230,11 +302,32 @@ def Train(args,mylogger,model,prompt_prefix,scaler):
     val_epoch = args.val_epoch
     test_epoch = args.test_epoch
 
-    #optim = torch.optim.AdamW(params=filter(lambda x : x.requires_grad, model.parameters()),lr=lr,weight_decay=args.weight_decay)
+    new_module_prefixes = (
+        "detailTokenizer.",
+        "detail_gate.",
+        "router_fusion_delta.",
+    )
+
+    def is_new_router_detail_parameter(name):
+        return name == "router_node_bias" or name.startswith(
+            new_module_prefixes
+        )
+
+    grouped_params = {}
+    for name, parameter in model.named_parameters():
+        if not parameter.requires_grad:
+            continue
+        is_new = is_new_router_detail_parameter(name)
+        parameter_lr = lr
+        if args.from_pretrained_model is not None and not is_new:
+            parameter_lr = lr * max(args.pretrained_lr_scale, 0.0)
+        weight_decay = 0.0 if "bias" in name else args.weight_decay
+        grouped_params.setdefault((parameter_lr, weight_decay), []).append(parameter)
+
     optim = torch.optim.AdamW([
-        {'params': (p for name, p in model.named_parameters() if ('bias' not in name) and p.requires_grad), 'weight_decay': args.weight_decay},
-        {'params': (p for name, p in model.named_parameters() if ('bias' in name) and p.requires_grad), 'weight_decay': 0.0}
-    ],lr=lr)
+        {"params": parameters, "lr": parameter_lr, "weight_decay": weight_decay}
+        for (parameter_lr, weight_decay), parameters in grouped_params.items()
+    ])
     scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optim, mode='min', factor=0.1, patience=10,min_lr=1e-6)
 
     loss_fn = torch.nn.L1Loss()
@@ -259,19 +352,12 @@ def Train(args,mylogger,model,prompt_prefix,scaler):
             detail_gate_warmup_scale = 1.0
         model.set_detail_gate_warmup_scale(detail_gate_warmup_scale)
 
-        if torch.cuda.is_available():
-            torch.cuda.synchronize()
-        train_epoch_start = time.perf_counter()
         train_loss, train_metrics = TrainEpoch(train_loader,model,optim,loss_fn,prompt_prefix,scaler,need_step=True)
-        if torch.cuda.is_available():
-            torch.cuda.synchronize()
-        train_epoch_seconds = time.perf_counter() - train_epoch_start
 
         train_loss_line['x'].append(epoch)
         train_loss_line['y'].append(train_loss)
 
         mylogger.info(f"epoch {epoch} train_loss:{train_loss}")
-        mylogger.info(f"[Efficiency] epoch {epoch} train_time_seconds:{train_epoch_seconds:.6f}")
         if args.debug and train_metrics:
             mylogger.info(f"[TrainMetrics] epoch {epoch} {format_metric_dict(train_metrics)}")
 
@@ -301,7 +387,8 @@ def Train(args,mylogger,model,prompt_prefix,scaler):
             mylogger.info(f"[Test][prediction] epoch {epoch} mae:{mae_pred} rmse:{rmse_pred} mape:{mape_pred}")
         
         #scheduler.step()
-        mylogger.info(f"[Scheduler] epoch {epoch} lr:{optim.param_groups[0]['lr']}")
+        active_lrs = sorted({group["lr"] for group in optim.param_groups})
+        mylogger.info(f"[Scheduler] epoch {epoch} lr:{active_lrs}")
         
 
         if patience_count >= args.patience:
@@ -470,12 +557,20 @@ if __name__ == '__main__':
                     router_weight_deviation=args.router_weight_deviation, \
                     router_weight_alignment=args.router_weight_alignment, \
                     router_weight_coverage=args.router_weight_coverage, \
-                    learnable_router_weights=args.learnable_router_weights, \
+                    router_fusion=args.router_fusion, \
+                    router_node_bias=args.router_node_bias, \
                     router_ablate=args.router_ablate, learned_detail_gate=args.learned_detail_gate, \
-                    detail_gate_init=args.detail_gate_init).cuda()
+                    detail_gate_scope=args.detail_gate_scope, \
+                    detail_gate_init=args.detail_gate_init, detail_gate_min=args.detail_gate_min, \
+                    detail_gate_max=args.detail_gate_max).cuda()
     
     if not args.from_pretrained_model is None:
         model.load(args.from_pretrained_model)
+        if args.initialize_detail_from_summary:
+            copied_detail_tensors = model.initialize_detail_from_summary()
+            mylogger.info(
+                f"initialized detail tokenizer from summary tokenizer: {copied_detail_tensors} tensors"
+            )
     
     if args.zero_shot and args.from_pretrained_model is None :
         mylogger.info(f'Please specify pretrained model when test zero-shot')
