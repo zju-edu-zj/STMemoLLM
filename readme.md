@@ -31,7 +31,6 @@ Each run will save a snapshot of the current `src/` directory and the launch scr
 --contextual_deviation_beta : Strength of contextual deviation in the tokenizer preference
 --router_mode : Select legacy or tri_rule router scoring
 --router_use_residual : Route summary reconstruction residuals instead of full node tokens
---router_fusion : Select linear or MLP fusion for the standardized router criteria
 --detach_router_scores : Detach router scores before TopK node selection
 --time_token : Add time tokens
 --model plm : Specify the pretrained language model

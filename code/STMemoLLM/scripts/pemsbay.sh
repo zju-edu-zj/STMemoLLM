@@ -19,7 +19,6 @@ EXTRA_ARGS=(
     --preference_bias_alpha 0.3
     --memory_calibrated_router
     --router_mode tri_rule
-    --router_fusion mlp
     --router_weight_deviation 1.0
     --router_weight_alignment 1.0
     --router_weight_coverage 1.0

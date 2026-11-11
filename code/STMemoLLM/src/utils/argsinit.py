@@ -33,7 +33,8 @@ def AddModelArgs(parser):
 
     parser.add_argument("--memory_enhanced_tokenizer", dest="memory_enhanced_tokenizer",
                         action="store_true", help="enable the memory-enhanced summary/detail tokenizer")
-    parser.add_argument("--wo_conloss" , action="store_true")
+    parser.add_argument("--wo_coverage_loss", action="store_true",
+                        help="disable the Dirichlet summary-coverage regularizer")
     parser.add_argument("--token_dim", dest="token_dim", default=128, type=int,
                         help="hidden dimension of summary/detail tokenizer queries")
     parser.add_argument("--total_tokens", dest="total_tokens", default=128, type=int,
@@ -111,8 +112,6 @@ def AddModelArgs(parser):
                         help="initial weight of prototype top-1/top-2 cosine margin")
     parser.add_argument("--router_weight_coverage", default=0.5, type=float,
                         help="initial penalty weight for summary coverage")
-    parser.add_argument("--router_fusion", choices=("linear", "mlp"), default="linear",
-                        help="fusion function applied to the standardized three-rule features")
     parser.add_argument("--router_node_bias", action="store_true",
                         help="add a learned node-specific calibration intercept to tri-rule priority")
     parser.add_argument("--router_ablate",

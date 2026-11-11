@@ -9,7 +9,7 @@ DESC="PEMS04"
 
 EXTRA_ARGS=(
     --use_memory
-    --prototype_num 64
+    --prototype_num 128
     --prototype_dim 64
     --memory_nce_weight 0.001
     --memory_nce_temperature 0.2
@@ -18,13 +18,12 @@ EXTRA_ARGS=(
     --preference_bias_alpha 0.3
     --memory_calibrated_router
     --router_mode tri_rule
-    --router_fusion mlp
     --router_weight_deviation 1.0
     --router_weight_alignment 1.0
     --router_weight_coverage 1.0
-    --summary_tokens 112
-    --detail_tokens 16
-    --routed_nodes 32
+    --summary_tokens 96
+    --detail_tokens 32
+    --routed_nodes 24
     --compression_deficiency_lambda 1.0
     --router_bias_alpha 1.0
     --detail_residual_scale 1.5

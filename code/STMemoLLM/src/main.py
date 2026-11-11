@@ -305,7 +305,6 @@ def Train(args,mylogger,model,prompt_prefix,scaler):
     new_module_prefixes = (
         "detailTokenizer.",
         "detail_gate.",
-        "router_fusion_delta.",
     )
 
     def is_new_router_detail_parameter(name):
@@ -535,7 +534,7 @@ if __name__ == '__main__':
                     token_dim = args.token_dim, total_tokens = args.total_tokens, \
                      adj_mx = adj_mx, dis_mx = distance_mx, \
                     use_node_embedding = args.node_embedding ,use_timetoken= args.time_token, \
-                    use_memory_enhanced_tokenizer = args.memory_enhanced_tokenizer, dropout = args.dropout, trunc_k = args.trunc_k, t_dim = args.t_dim,wo_conloss=args.wo_conloss, \
+                    use_memory_enhanced_tokenizer = args.memory_enhanced_tokenizer, dropout = args.dropout, trunc_k = args.trunc_k, t_dim = args.t_dim,wo_coverage_loss=args.wo_coverage_loss, \
                     use_memory=args.use_memory, prototype_num=args.prototype_num, prototype_dim=args.prototype_dim, \
                     memory_gate=not args.disable_memory_gate, memory_nce_weight=args.memory_nce_weight, \
                     memory_nce_temperature=args.memory_nce_temperature, \
@@ -557,7 +556,6 @@ if __name__ == '__main__':
                     router_weight_deviation=args.router_weight_deviation, \
                     router_weight_alignment=args.router_weight_alignment, \
                     router_weight_coverage=args.router_weight_coverage, \
-                    router_fusion=args.router_fusion, \
                     router_node_bias=args.router_node_bias, \
                     router_ablate=args.router_ablate, learned_detail_gate=args.learned_detail_gate, \
                     detail_gate_scope=args.detail_gate_scope, \

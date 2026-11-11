@@ -204,7 +204,7 @@ class STALLM(nn.Module):
                   node_emb_dim , token_dim, total_tokens, \
                  adj_mx = None, dis_mx = None , use_node_embedding = True,\
                  use_timetoken = True, use_memory_enhanced_tokenizer = True, \
-                 dropout = 0, trunc_k = 16, t_dim = 64,wo_conloss=False, \
+                 dropout = 0, trunc_k = 16, t_dim = 64,wo_coverage_loss=False, \
                  use_memory: bool = False, prototype_num: int = 128, prototype_dim: int = 64, \
                  memory_gate: bool = True, memory_nce_weight: float = 0.0, memory_nce_temperature: float = 0.2, \
                  memory_balance_weight: float = 0.0, \
@@ -223,7 +223,7 @@ class STALLM(nn.Module):
                  router_mode: str = "legacy", router_use_residual: bool = False, \
                  router_weight_deviation: float = 1.0, router_weight_alignment: float = 0.25, \
                  router_weight_coverage: float = 0.5, \
-                 router_fusion: str = "linear", router_node_bias: bool = False, \
+                 router_node_bias: bool = False, \
                  router_ablate: str = "none", learned_detail_gate: bool = False, \
                  detail_gate_scope: str = "sample", detail_gate_init: float = 0.2, detail_gate_min: float = 0.0, \
                  detail_gate_max: float = 1.0):
@@ -275,7 +275,6 @@ class STALLM(nn.Module):
         self.detail_query_scale = float(detail_query_scale)
         self.router_mode = str(router_mode).lower()
         self.router_use_residual = bool(router_use_residual)
-        self.router_fusion = str(router_fusion).lower()
         self.use_router_node_bias = bool(router_node_bias)
         self.router_ablate = str(router_ablate).lower()
         self.learned_detail_gate = bool(learned_detail_gate)
@@ -291,7 +290,6 @@ class STALLM(nn.Module):
         self.detail_gate_warmup_scale = 1.0
 
         valid_router_modes = {"legacy", "tri_rule"}
-        valid_router_fusions = {"linear", "mlp"}
         valid_router_ablations = {"none", "coverage", "deviation", "alignment", "random"}
         valid_detail_gate_scopes = {"sample", "node"}
         if self.router_mode not in valid_router_modes:
@@ -299,10 +297,6 @@ class STALLM(nn.Module):
         if self.router_ablate not in valid_router_ablations:
             raise ValueError(
                 f"router_ablate must be one of {sorted(valid_router_ablations)}, got {router_ablate}"
-            )
-        if self.router_fusion not in valid_router_fusions:
-            raise ValueError(
-                f"router_fusion must be one of {sorted(valid_router_fusions)}, got {router_fusion}"
             )
         if self.detail_gate_scope not in valid_detail_gate_scopes:
             raise ValueError(
@@ -321,15 +315,7 @@ class STALLM(nn.Module):
             dtype=torch.float32,
         ).clamp_min(1e-6)
         self.register_buffer("router_rule_fixed_weights", initial_router_weights)
-
-        if self.router_fusion == "mlp":
-            self.router_fusion_delta = nn.Sequential(
-                nn.Linear(3, 16),
-                nn.GELU(),
-                nn.Linear(16, 1),
-            )
-            nn.init.zeros_(self.router_fusion_delta[-1].weight)
-            nn.init.zeros_(self.router_fusion_delta[-1].bias)
+        self.wo_coverage_loss = bool(wo_coverage_loss)
 
         if self.use_router_node_bias:
             self.router_node_bias = nn.Parameter(torch.zeros(len(self.node_order)))
@@ -349,7 +335,6 @@ class STALLM(nn.Module):
 
         self.use_memory_enhanced_tokenizer = use_memory_enhanced_tokenizer
         if use_memory_enhanced_tokenizer:
-            self.wo_conloss = wo_conloss
             if self.use_memory_calibrated_router:
                 if self.summary_tokens + self.detail_tokens != self.total_tokens:
                     raise ValueError(
@@ -513,12 +498,6 @@ class STALLM(nn.Module):
             - weights[2] * z_coverage
         )
         priority = linear_priority
-        if self.router_fusion == "mlp":
-            rule_features = torch.stack(
-                [z_deviation, z_alignment, -z_coverage],
-                dim=-1,
-            )
-            priority = priority + self.router_fusion_delta(rule_features).squeeze(-1)
         if self.use_router_node_bias:
             priority = priority + self.router_node_bias.to(priority.dtype)[None, :]
         router_score = torch.softmax(priority, dim=-1)
@@ -904,10 +883,8 @@ class STALLM(nn.Module):
                     other_loss.append(("metric/router_deviation_mean", router_criteria["deviation"].mean()))
                     other_loss.append(("metric/router_alignment_mean", router_criteria["alignment"].mean()))
 
-                if not self.wo_conloss:
+                if not self.wo_coverage_loss:
                     scale = summary_assignments.sum(dim=1)
-                    tokenizer_score = torch.einsum('bmn,bhn->bhm', self.adj_mx[None, :, :], summary_assignments)
-                    other_loss.append(-((tokenizer_score * summary_assignments - summary_assignments * summary_assignments)).sum(dim=2).mean() * 10)
 
                     Dirichlet = torch.distributions.dirichlet.Dirichlet(self.alpha)
                     p_dir = torch.softmax(scale, dim=-1)
@@ -954,11 +931,8 @@ class STALLM(nn.Module):
                     query_override=query_tokens,
                     attn_bias=attn_bias,
                 ) #(B,N',D) #attn_weights(B,N',N)
-                if not self.wo_conloss:
+                if not self.wo_coverage_loss:
                     scale = attn_weights.sum(dim=1)#(B,N)
-
-                    tokenizer_score = torch.einsum('bmn,bhn->bhm',self.adj_mx[None,:,:],attn_weights)
-                    other_loss.append(-((tokenizer_score*attn_weights-attn_weights*attn_weights)).sum(dim=2).mean()*10)
 
                     Dirichlet = torch.distributions.dirichlet.Dirichlet(self.alpha)
                     p_dir = torch.softmax(scale, dim=-1)
